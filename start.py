@@ -136,6 +136,7 @@ def main():
     parser.add_argument("--list",       action="store_true", help="Xem danh sách nhân viên đã đăng ký")
     parser.add_argument("--check",      action="store_true", help="Chỉ kiểm tra môi trường")
     parser.add_argument("--attendance", action="store_true", help="Xem bảng chấm công hôm nay (GMT+7)")
+    parser.add_argument("--dashboard",  action="store_true", help="Mở giao diện quản lý & xuất báo cáo chấm công")
     parser.add_argument(
         "--visualize", action="store_true",
         help=(
@@ -160,6 +161,8 @@ def main():
         run_list()
     elif args.attendance:
         run_attendance()
+    elif args.dashboard:
+        subprocess.run([sys.executable, "scripts/admin_dashboard.py"])
     elif args.visualize:
         print("Khởi động trực quan hóa pipeline vector...")
         print("Phím: Q=thoát  F=freeze  +/-=điều chỉnh ngưỡng  S=screenshot")
