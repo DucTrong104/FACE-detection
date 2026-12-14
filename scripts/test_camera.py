@@ -449,6 +449,9 @@ def run_camera(pipeline: FaceRecognitionPipeline) -> None:
     }
 
     def _ai_worker():
+        consecutive_errors = 0
+        max_consecutive_errors = 10
+
         while not stop_event.is_set():
             if not new_frame_event.wait(timeout=0.1):
                 continue
@@ -461,11 +464,20 @@ def run_camera(pipeline: FaceRecognitionPipeline) -> None:
             if work_frame is None:
                 continue
 
-            res = pipeline.process_frame(work_frame)
-            stats.update(res)
+            try:
+                res = pipeline.process_frame(work_frame)
+                stats.update(res)
 
-            with result_lock:
-                shared_state["latest_result"] = res
+                with result_lock:
+                    shared_state["latest_result"] = res
+                consecutive_errors = 0
+            except Exception as exc:
+                consecutive_errors += 1
+                logger.exception(f"Lỗi trong luồng xử lý AI ({consecutive_errors}/{max_consecutive_errors}): {exc}")
+                if consecutive_errors >= max_consecutive_errors:
+                    logger.error("Quá nhiều lỗi liên tiếp trong luồng AI, tạm dừng worker.")
+                    break
+                time.sleep(0.2)
 
     worker_thread = threading.Thread(target=_ai_worker, daemon=True)
     worker_thread.start()
@@ -617,9 +629,8 @@ def run_camera(pipeline: FaceRecognitionPipeline) -> None:
         stop_event.set()
         new_frame_event.set()
         worker_thread.join(timeout=2.0)
-
-    cap.release()
-    cv2.destroyAllWindows()
+        cap.release()
+        cv2.destroyAllWindows()
 
     # In thống kê cuối
     summary = stats.summary()
