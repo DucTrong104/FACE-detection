@@ -192,7 +192,17 @@ class FaceRecognitionPipeline:
 
         results = []
         for face in faces:
-            result = self._process_single_face(frame, face)
+            try:
+                result = self._process_single_face(frame, face)
+            except Exception as exc:
+                logger.error(f"Lỗi xử lý khuôn mặt đơn lẻ: {exc}")
+                result = RecognitionResult(
+                    status=RecognitionStatus.ERROR,
+                    detected_face=face,
+                    embedding=None,
+                    match=None,
+                    processing_time_ms=0.0,
+                )
             results.append(result)
 
         frame_time = (time.time() - t_frame_start) * 1000
