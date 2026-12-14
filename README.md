@@ -1,4 +1,4 @@
-# OLPAI – Face Recognition & Automated Attendance System
+# Face Recognition & Automated Attendance System
 
 <p align="center">
   <strong>AI-Powered Face Recognition Attendance System</strong>
