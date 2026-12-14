@@ -1,0 +1,505 @@
+"""
+Module pipeline tổng hợp — kết nối SCRFD + ArcFace + Qdrant.
+
+Đây là điểm vào duy nhất cho toàn bộ luồng nhận diện.
+Các module bên ngoài (API, camera, script) chỉ cần dùng class này,
+không cần biết chi tiết từng bước bên trong.
+
+Luồng xử lý một frame:
+  1. FaceDetector (SCRFD)    → phát hiện bbox + landmarks
+  2. FaceRecognizer (ArcFace) → căn chỉnh + trích xuất embedding 512 chiều
+  3. VectorStore (Qdrant)     → tìm kiếm nearest neighbor
+  4. Pipeline                 → tổng hợp kết quả, trả về RecognitionResult
+"""
+
+import time
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import List, Optional, Tuple
+import numpy as np
+import cv2
+from loguru import logger
+
+from core.config import config
+from core.face_detector import FaceDetector, DetectedFace
+from core.face_recognizer import FaceRecognizer, FaceEmbedding
+from core.vector_store import VectorStore, SearchResult
+
+
+# ------------------------------------------------------------------
+# Enum và Dataclass kết quả
+# ------------------------------------------------------------------
+
+class RecognitionStatus(Enum):
+    """Trạng thái nhận diện của một khuôn mặt."""
+    RECOGNIZED   = "recognized"    # nhận diện thành công
+    UNKNOWN      = "unknown"       # không tìm thấy trong database
+    LOW_QUALITY  = "low_quality"   # ảnh khuôn mặt quá tối/mờ/nhỏ
+    AMBIGUOUS    = "ambiguous"     # có nhiều ứng viên, không đủ chắc chắn
+    ERROR        = "error"         # lỗi kỹ thuật
+
+
+@dataclass
+class RecognitionResult:
+    """Kết quả nhận diện cho một khuôn mặt trong frame."""
+
+    status: RecognitionStatus
+    detected_face: DetectedFace          # thông tin từ SCRFD
+    embedding: Optional[np.ndarray]      # vector 512 chiều (None nếu lỗi)
+    match: Optional[SearchResult]        # kết quả khớp từ Qdrant (None nếu Unknown)
+    processing_time_ms: float            # thời gian xử lý (ms)
+    aligned_face: Optional[np.ndarray] = field(default=None)  # ảnh 112x112
+
+    # --- Shortcut properties ---
+
+    @property
+    def employee_id(self) -> Optional[str]:
+        return self.match.employee_id if self.match else None
+
+    @property
+    def full_name(self) -> Optional[str]:
+        return self.match.full_name if self.match else None
+
+    @property
+    def similarity(self) -> float:
+        return self.match.similarity if self.match else 0.0
+
+    @property
+    def is_recognized(self) -> bool:
+        return self.status == RecognitionStatus.RECOGNIZED
+
+    @property
+    def display_label(self) -> str:
+        """Nhãn hiển thị lên màn hình camera."""
+        if self.status == RecognitionStatus.RECOGNIZED:
+            return f"{self.full_name} ({self.similarity:.2f})"
+        elif self.status == RecognitionStatus.UNKNOWN:
+            return "Unknown"
+        elif self.status == RecognitionStatus.LOW_QUALITY:
+            return "Low Quality"
+        elif self.status == RecognitionStatus.AMBIGUOUS:
+            return "Ambiguous"
+        return "Error"
+
+    @property
+    def label_color(self) -> Tuple[int, int, int]:
+        """Màu BGR để vẽ lên frame."""
+        colors = {
+            RecognitionStatus.RECOGNIZED:  (0, 255, 0),    # xanh lá
+            RecognitionStatus.UNKNOWN:     (0, 0, 255),    # đỏ
+            RecognitionStatus.LOW_QUALITY: (0, 165, 255),  # cam
+            RecognitionStatus.AMBIGUOUS:   (0, 255, 255),  # vàng
+            RecognitionStatus.ERROR:       (128, 128, 128) # xám
+        }
+        return colors.get(self.status, (128, 128, 128))
+
+
+@dataclass
+class FrameResult:
+    """Kết quả xử lý toàn bộ một frame từ camera."""
+
+    results: List[RecognitionResult]    # danh sách kết quả, mỗi khuôn mặt một item
+    frame_time_ms: float                # tổng thời gian xử lý frame
+    face_count: int                     # số khuôn mặt phát hiện được
+
+    @property
+    def recognized_count(self) -> int:
+        return sum(1 for r in self.results if r.is_recognized)
+
+    @property
+    def recognized_employees(self) -> List[str]:
+        return [r.employee_id for r in self.results if r.is_recognized]
+
+
+# ------------------------------------------------------------------
+# Pipeline chính
+# ------------------------------------------------------------------
+
+class FaceRecognitionPipeline:
+    """
+    Pipeline tổng hợp SCRFD + ArcFace + Qdrant.
+
+    Sử dụng:
+        pipeline = FaceRecognitionPipeline()
+        pipeline.initialize()
+
+        # Nhận diện từ ảnh file
+        results = pipeline.process_image("photo.jpg")
+
+        # Nhận diện từ frame camera
+        frame_result = pipeline.process_frame(frame)
+
+        # Đăng ký nhân viên mới
+        pipeline.register_employee("EMP001", "Nguyen Van A", images)
+    """
+
+    # Ngưỡng chất lượng khuôn mặt tối thiểu
+    MIN_FACE_SCORE = 0.6      # confidence score từ SCRFD
+    MIN_FACE_SIZE  = 60       # pixel, bỏ qua khuôn mặt quá nhỏ
+
+    def __init__(self):
+        self.detector   = FaceDetector()
+        self.recognizer = FaceRecognizer()
+        self.store      = VectorStore()
+        self._initialized = False
+
+    def initialize(self) -> None:
+        """
+        Khởi tạo tất cả các module.
+        Gọi một lần trước khi dùng pipeline.
+        """
+        if self._initialized:
+            return
+
+        logger.info("Khởi tạo pipeline nhận diện khuôn mặt...")
+        t0 = time.time()
+
+        self.detector.initialize()
+        self.recognizer.initialize()
+        self.store.initialize()
+
+        elapsed = (time.time() - t0) * 1000
+        self._initialized = True
+
+        logger.success(
+            f"Pipeline sẵn sàng | "
+            f"model={config.INSIGHTFACE_MODEL} | "
+            f"threshold={config.SIMILARITY_THRESHOLD} | "
+            f"khởi tạo trong {elapsed:.0f}ms"
+        )
+
+    # ------------------------------------------------------------------
+    # XỬ LÝ NHẬN DIỆN
+    # ------------------------------------------------------------------
+
+    def process_frame(self, frame: np.ndarray) -> FrameResult:
+        """
+        Xử lý một frame từ camera: detect → embed → search.
+
+        Args:
+            frame: Ảnh BGR từ OpenCV (cv2.VideoCapture.read()).
+
+        Returns:
+            FrameResult chứa danh sách RecognitionResult cho mỗi khuôn mặt.
+        """
+        if not self._initialized:
+            self.initialize()
+
+        t_frame_start = time.time()
+
+        # Bước 1: Phát hiện khuôn mặt bằng SCRFD
+        faces = self.detector.detect(frame, min_face_size=self.MIN_FACE_SIZE)
+
+        results = []
+        for face in faces:
+            result = self._process_single_face(frame, face)
+            results.append(result)
+
+        frame_time = (time.time() - t_frame_start) * 1000
+
+        return FrameResult(
+            results=results,
+            frame_time_ms=frame_time,
+            face_count=len(faces),
+        )
+
+    def _process_single_face(
+        self,
+        frame: np.ndarray,
+        face: DetectedFace,
+    ) -> RecognitionResult:
+        """Xử lý nhận diện cho một khuôn mặt đã phát hiện."""
+
+        t_start = time.time()
+
+        # Kiểm tra chất lượng: bỏ qua khuôn mặt detection score thấp
+        if face.score < self.MIN_FACE_SCORE:
+            return RecognitionResult(
+                status=RecognitionStatus.LOW_QUALITY,
+                detected_face=face,
+                embedding=None,
+                match=None,
+                processing_time_ms=(time.time() - t_start) * 1000,
+            )
+
+        # Bước 2: Trích xuất embedding bằng ArcFace
+        face_embedding: Optional[FaceEmbedding] = \
+            self.recognizer.extract_embedding(frame, face)
+
+        if face_embedding is None:
+            return RecognitionResult(
+                status=RecognitionStatus.ERROR,
+                detected_face=face,
+                embedding=None,
+                match=None,
+                processing_time_ms=(time.time() - t_start) * 1000,
+            )
+
+        # Bước 3: Tìm kiếm trong Qdrant
+        match: Optional[SearchResult] = \
+            self.store.find_best_match(face_embedding.embedding)
+
+        # Xác định trạng thái
+        if match is None:
+            # find_best_match trả về None khi:
+            # (a) không có kết quả nào vượt threshold → UNKNOWN
+            # (b) hai ứng viên quá gần nhau (gap < 0.05) → AMBIGUOUS
+            # Phân biệt bằng cách search lại không dùng threshold
+            raw = self.store.search(
+                face_embedding.embedding,
+                top_k=2,
+                score_threshold=0.0,  # không lọc
+            )
+
+            if raw and raw[0].similarity >= config.SIMILARITY_THRESHOLD:
+                # Có kết quả vượt threshold nhưng bị từ chối do ambiguous
+                status = RecognitionStatus.AMBIGUOUS
+            else:
+                status = RecognitionStatus.UNKNOWN
+        else:
+            status = RecognitionStatus.RECOGNIZED
+
+        processing_time = (time.time() - t_start) * 1000
+
+        sim_str = f"{match.similarity:.3f}" if match else "0.000"
+        logger.debug(
+            f"Face | status={status.value} | "
+            f"{'→ ' + match.employee_id if match else 'Unknown'} | "
+            f"sim={sim_str} | "
+            f"{processing_time:.1f}ms"
+        )
+
+        return RecognitionResult(
+            status=status,
+            detected_face=face,
+            embedding=face_embedding.embedding,
+            match=match,
+            processing_time_ms=processing_time,
+            aligned_face=face_embedding.aligned_face,
+        )
+
+    def process_image(self, image_path: str) -> List[RecognitionResult]:
+        """
+        Nhận diện từ file ảnh tĩnh.
+
+        Returns:
+            Danh sách kết quả nhận diện cho từng khuôn mặt trong ảnh.
+        """
+        frame = FaceDetector.preprocess_image(image_path)
+        if frame is None:
+            return []
+
+        result = self.process_frame(frame)
+        return result.results
+
+    # ------------------------------------------------------------------
+    # ĐĂNG KÝ NHÂN VIÊN
+    # ------------------------------------------------------------------
+
+    def register_employee(
+        self,
+        employee_id: str,
+        full_name: str,
+        images: List[np.ndarray],
+        min_samples: int = 1,
+    ) -> Tuple[bool, str]:
+        """
+        Đăng ký nhân viên mới vào hệ thống.
+
+        Args:
+            employee_id: Mã nhân viên duy nhất, ví dụ "EMP001".
+            full_name: Tên đầy đủ.
+            images: Danh sách ảnh BGR (tối thiểu 1, khuyến nghị 3-5).
+                    Mỗi ảnh nên chụp ở góc/ánh sáng khác nhau.
+            min_samples: Số mẫu tối thiểu để đăng ký thành công.
+
+        Returns:
+            (success: bool, message: str)
+        """
+        if not self._initialized:
+            self.initialize()
+
+        if not images:
+            return False, "Không có ảnh nào được cung cấp"
+
+        embeddings = []
+        failed_images = 0
+
+        for i, img in enumerate(images):
+            # Phát hiện khuôn mặt
+            face = self.detector.detect_largest(img)
+            if face is None:
+                logger.warning(f"Ảnh {i+1}: Không phát hiện khuôn mặt")
+                failed_images += 1
+                continue
+
+            if face.score < self.MIN_FACE_SCORE:
+                logger.warning(
+                    f"Ảnh {i+1}: Khuôn mặt chất lượng thấp "
+                    f"(score={face.score:.2f} < {self.MIN_FACE_SCORE})"
+                )
+                failed_images += 1
+                continue
+
+            # Trích xuất embedding
+            fe = self.recognizer.extract_embedding(img, face)
+            if fe is None:
+                failed_images += 1
+                continue
+
+            embeddings.append(fe.embedding)
+            logger.debug(f"Ảnh {i+1}: Trích xuất embedding thành công")
+
+        if len(embeddings) < min_samples:
+            msg = (
+                f"Chỉ trích xuất được {len(embeddings)}/{len(images)} embedding "
+                f"(cần tối thiểu {min_samples}). "
+                f"Kiểm tra lại chất lượng ảnh."
+            )
+            return False, msg
+
+        # Lưu vào Qdrant
+        point_ids = self.store.add_multiple_embeddings(
+            employee_id=employee_id,
+            full_name=full_name,
+            embeddings=embeddings,
+        )
+
+        msg = (
+            f"Đăng ký thành công nhân viên {full_name} ({employee_id}): "
+            f"{len(point_ids)} mẫu được lưu"
+            + (f", {failed_images} ảnh bị bỏ qua" if failed_images else "")
+        )
+        logger.success(msg)
+        return True, msg
+
+    def register_from_folder(
+        self,
+        employee_id: str,
+        full_name: str,
+        folder_path: str,
+    ) -> Tuple[bool, str]:
+        """
+        Đăng ký nhân viên từ thư mục chứa ảnh.
+        Tự động đọc tất cả file .jpg, .jpeg, .png trong thư mục.
+        """
+        import os
+        from pathlib import Path
+
+        folder = Path(folder_path)
+        if not folder.exists():
+            return False, f"Thư mục không tồn tại: {folder_path}"
+
+        image_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+        image_paths = [
+            p for p in folder.iterdir()
+            if p.suffix.lower() in image_exts
+        ]
+
+        if not image_paths:
+            return False, f"Không tìm thấy ảnh trong thư mục: {folder_path}"
+
+        images = []
+        for p in sorted(image_paths):
+            img = cv2.imread(str(p))
+            if img is not None:
+                images.append(img)
+
+        logger.info(
+            f"Đăng ký {full_name} ({employee_id}) "
+            f"từ {len(images)} ảnh trong {folder_path}"
+        )
+
+        return self.register_employee(employee_id, full_name, images)
+
+    # ------------------------------------------------------------------
+    # HIỂN THỊ KẾT QUẢ
+    # ------------------------------------------------------------------
+
+    def draw_results(
+        self,
+        frame: np.ndarray,
+        frame_result: FrameResult,
+        show_similarity: bool = True,
+        show_fps: bool = True,
+    ) -> np.ndarray:
+        """
+        Vẽ kết quả nhận diện lên frame để hiển thị.
+
+        Args:
+            frame: Frame gốc từ camera.
+            frame_result: Kết quả từ process_frame().
+            show_similarity: Hiển thị similarity score.
+            show_fps: Hiển thị FPS ước tính.
+
+        Returns:
+            Frame đã vẽ annotation.
+        """
+        output = frame.copy()
+        from core.font_utils import put_text_vi, put_text_box_vi, measure_text
+
+        for res in frame_result.results:
+            x1, y1, x2, y2 = res.detected_face.bbox
+            color = res.label_color
+
+            # Bounding box
+            cv2.rectangle(output, (x1, y1), (x2, y2), color, 2)
+
+            # Nhãn tên + similarity — dùng Pillow để hỗ trợ tiếng Việt
+            if show_similarity and res.is_recognized:
+                label = f"{res.full_name}  {res.similarity:.2f}"
+            else:
+                label = res.display_label
+
+            tw, th = measure_text(label, size=20)
+            # Nền cho text
+            cv2.rectangle(
+                output,
+                (x1, y1 - th - 12),
+                (x1 + tw + 10, y1),
+                color, -1,
+            )
+            put_text_vi(output, label, (x1 + 4, y1 - th - 8), size=20, color=(0, 0, 0))
+
+        # Thông tin tổng quan góc trên trái
+        info_lines = [
+            f"Faces: {frame_result.face_count}",
+            f"Recognized: {frame_result.recognized_count}",
+        ]
+        if show_fps and frame_result.frame_time_ms > 0:
+            fps = 1000 / frame_result.frame_time_ms
+            info_lines.append(f"FPS: {fps:.1f}")
+
+        for i, line in enumerate(info_lines):
+            cv2.putText(
+                output, line,
+                (10, 25 + i * 22),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA,
+            )
+
+        return output
+
+    # ------------------------------------------------------------------
+    # TIỆN ÍCH
+    # ------------------------------------------------------------------
+
+    def get_stats(self) -> dict:
+        """Thông tin tổng quan về trạng thái hệ thống."""
+        employees = self.store.get_all_employees()
+        return {
+            "total_employees": len(employees),
+            "total_vectors": self.store.count(),
+            "model": config.INSIGHTFACE_MODEL,
+            "threshold": config.SIMILARITY_THRESHOLD,
+            "collection": config.QDRANT_COLLECTION,
+            "employees": employees,
+        }
+
+    def __repr__(self) -> str:
+        status = "ready" if self._initialized else "not initialized"
+        return (
+            f"FaceRecognitionPipeline("
+            f"model={config.INSIGHTFACE_MODEL}, "
+            f"threshold={config.SIMILARITY_THRESHOLD}, "
+            f"status={status})"
+        )

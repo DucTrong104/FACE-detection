@@ -1,0 +1,32 @@
+# ==============================
+# Face Detection & Recognition
+# ==============================
+insightface>=0.7.3          # SCRFD + ArcFace (buffalo_l)
+onnxruntime>=1.16.0         # Chạy model ONNX trên CPU
+
+# ==============================
+# Vector Database
+# ==============================
+qdrant-client>=1.7.0        # Qdrant Python client
+
+# ==============================
+# Computer Vision
+# ==============================
+opencv-python>=4.8.0        # Đọc camera và xử lý ảnh
+numpy>=1.24.0               # Xử lý vector và ma trận
+Pillow>=10.0.0              # Đọc/ghi ảnh
+
+# ==============================
+# Utilities
+# ==============================
+python-dotenv>=1.0.0        # Quản lý biến môi trường
+loguru>=0.7.0               # Logging đẹp hơn logging mặc định
+pydantic>=2.0.0             # Validate dữ liệu
+tqdm>=4.66.0                # Progress bar khi đăng ký hàng loạt
+
+# ==============================
+# (Tùy chọn) Nếu dùng FastAPI sau này
+# ==============================
+# fastapi>=0.104.0
+# uvicorn>=0.24.0
+# python-multipart>=0.0.6

@@ -1,0 +1,277 @@
+"""
+Module quản lý chấm công — SQLite, múi giờ GMT+7.
+
+Schema:
+  attendance (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    employee_id   TEXT NOT NULL,
+    full_name     TEXT NOT NULL,
+    check_in      TEXT,          -- ISO8601 UTC, hiển thị GMT+7
+    check_out     TEXT,          -- ISO8601 UTC, hiển thị GMT+7
+    work_seconds  INTEGER,       -- tổng giây làm việc
+    date          TEXT,          -- YYYY-MM-DD theo GMT+7
+    note          TEXT
+  )
+
+Quy tắc:
+  - Mỗi ngày (GMT+7) mỗi nhân viên chỉ có 1 bản ghi.
+  - Lần nhận diện đầu trong ngày → CHECK_IN.
+  - Lần tiếp theo (cách lần trước ≥ 60 giây) → CHECK_OUT, tính giờ.
+  - CHECK_OUT có thể bị ghi đè nhiều lần (lấy lần cuối cùng).
+  - Chống spam: không ghi nhận nếu < MIN_INTERVAL_SEC giây kể từ lần trước.
+"""
+
+import sqlite3
+import os
+from datetime import datetime, timezone, timedelta
+from typing import Optional, List, Dict, Any
+from loguru import logger
+
+# GMT+7
+TZ_VN = timezone(timedelta(hours=7))
+
+# Thời gian tối thiểu giữa 2 lần ghi nhận (giây)
+MIN_INTERVAL_SEC = 60
+
+# Đường dẫn mặc định
+_DEFAULT_DB = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "..", "data", "attendance.db"
+)
+
+
+def _now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _to_vn(dt: datetime) -> datetime:
+    """Chuyển datetime UTC → GMT+7."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(TZ_VN)
+
+
+def _today_vn() -> str:
+    """Ngày hôm nay theo GMT+7, dạng YYYY-MM-DD."""
+    return _to_vn(_now_utc()).strftime("%Y-%m-%d")
+
+
+def _parse_db_time(time_str: str, date_str: str) -> datetime:
+    """Parse chuỗi giờ từ DB (hỗ trợ cả HH:MM:SS GMT+7 lẫn ISO8601 cũ) → datetime GMT+7."""
+    if "T" in time_str:
+        dt = datetime.fromisoformat(time_str)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return _to_vn(dt)
+    return datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=TZ_VN)
+
+
+def _fmt_duration(seconds: int) -> str:
+    """Định dạng số giây thành HH:MM:SS."""
+    h = seconds // 3600
+    m = (seconds % 3600) // 60
+    s = seconds % 60
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+
+class AttendanceDB:
+    """Quản lý toàn bộ thao tác chấm công với SQLite."""
+
+    def __init__(self, db_path: str = _DEFAULT_DB):
+        self.db_path = os.path.abspath(db_path)
+        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        self._init_db()
+
+    # ------------------------------------------------------------------
+    # Khởi tạo
+    # ------------------------------------------------------------------
+
+    def _init_db(self):
+        """Tạo bảng nếu chưa tồn tại."""
+        with self._conn() as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS attendance (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    employee_id  TEXT    NOT NULL,
+                    full_name    TEXT    NOT NULL,
+                    check_in     TEXT,
+                    check_out    TEXT,
+                    work_seconds INTEGER DEFAULT 0,
+                    date         TEXT    NOT NULL,
+                    note         TEXT    DEFAULT ''
+                )
+            """)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_emp_date "
+                "ON attendance(employee_id, date)"
+            )
+        logger.debug(f"AttendanceDB sẵn sàng: {self.db_path}")
+
+    def _conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    # ------------------------------------------------------------------
+    # Logic chấm công chính
+    # ------------------------------------------------------------------
+
+    def record(
+        self,
+        employee_id: str,
+        full_name: str,
+    ) -> Dict[str, Any]:
+        """
+        Ghi nhận một lần nhận diện thành công.
+
+        Returns dict với các key:
+          action        : "check_in" | "check_out" | "ignored"
+          message       : Chuỗi hiển thị lên màn hình
+          check_in_vn   : Giờ vào (chuỗi HH:MM:SS GMT+7)
+          check_out_vn  : Giờ ra (chuỗi HH:MM:SS GMT+7) hoặc None
+          work_duration : Chuỗi HH:MM:SS hoặc None
+          work_seconds  : int
+        """
+        now_utc  = _now_utc()
+        today_vn = _today_vn()
+        now_vn   = _to_vn(now_utc)
+
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM attendance WHERE employee_id=? AND date=?",
+                (employee_id, today_vn)
+            ).fetchone()
+
+            # ── CHECK_IN ──────────────────────────────────────────────
+            if row is None:
+                ci_str = now_vn.strftime("%H:%M:%S")
+                conn.execute(
+                    "INSERT INTO attendance (employee_id, full_name, check_in, check_out, date) "
+                    "VALUES (?, ?, ?, 'unknown', ?)",
+                    (employee_id, full_name, ci_str, today_vn)
+                )
+                logger.info(f"CHECK_IN  {full_name} ({employee_id}) lúc {ci_str}")
+                return {
+                    "action"       : "check_in",
+                    "message"      : f"Vào làm: {ci_str}",
+                    "check_in_vn"  : ci_str,
+                    "check_out_vn" : None,
+                    "work_duration": None,
+                    "work_seconds" : 0,
+                }
+
+            # ── Chống spam ────────────────────────────────────────────
+            co_val = row["check_out"]
+            last_time_str = co_val if (co_val and co_val != "unknown") else row["check_in"]
+            if last_time_str:
+                last_dt = _parse_db_time(last_time_str, row["date"] or today_vn)
+                elapsed = (now_vn - last_dt).total_seconds()
+                if elapsed < MIN_INTERVAL_SEC:
+                    ci_vn = _parse_db_time(row["check_in"], row["date"] or today_vn)
+                    return {
+                        "action"       : "ignored",
+                        "message"      : f"Vừa chấm công ({int(elapsed)}s trước)",
+                        "check_in_vn"  : ci_vn.strftime("%H:%M:%S"),
+                        "check_out_vn" : None,
+                        "work_duration": None,
+                        "work_seconds" : row["work_seconds"] or 0,
+                    }
+
+            # ── CHECK_OUT ─────────────────────────────────────────────
+            ci_vn    = _parse_db_time(row["check_in"], row["date"] or today_vn)
+            work_sec = max(0, int((now_vn - ci_vn).total_seconds()))
+            duration = _fmt_duration(work_sec)
+            co_str   = now_vn.strftime("%H:%M:%S")
+
+            conn.execute(
+                "UPDATE attendance SET check_out=?, work_seconds=? "
+                "WHERE employee_id=? AND date=?",
+                (co_str, work_sec, employee_id, today_vn)
+            )
+            logger.info(
+                f"CHECK_OUT {full_name} ({employee_id}) | "
+                f"Ra: {co_str} | "
+                f"Làm: {duration}"
+            )
+            return {
+                "action"       : "check_out",
+                "message"      : f"Ra về: {co_str}  Làm: {duration}",
+                "check_in_vn"  : ci_vn.strftime("%H:%M:%S"),
+                "check_out_vn" : co_str,
+                "work_duration": duration,
+                "work_seconds" : work_sec,
+            }
+
+    # ------------------------------------------------------------------
+    # Truy vấn
+    # ------------------------------------------------------------------
+
+    def get_today(self) -> List[Dict]:
+        """Lấy toàn bộ bản ghi hôm nay (GMT+7)."""
+        return self._query_date(_today_vn())
+
+    def _query_date(self, date_str: str) -> List[Dict]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM attendance WHERE date=? ORDER BY check_in",
+                (date_str,)
+            ).fetchall()
+        return [self._row_to_dict(r) for r in rows]
+
+    def get_by_employee(self, employee_id: str, limit: int = 30) -> List[Dict]:
+        """Lịch sử chấm công của một nhân viên."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM attendance WHERE employee_id=? "
+                "ORDER BY date DESC, check_in DESC LIMIT ?",
+                (employee_id, limit)
+            ).fetchall()
+        return [self._row_to_dict(r) for r in rows]
+
+    def get_today_record(self, employee_id: str) -> Optional[Dict]:
+        """Bản ghi hôm nay của một nhân viên."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM attendance WHERE employee_id=? AND date=?",
+                (employee_id, _today_vn())
+            ).fetchone()
+        return self._row_to_dict(row) if row else None
+
+    def _row_to_dict(self, row) -> Dict:
+        """Chuyển SQLite Row thành dict, thêm cột hiển thị GMT+7."""
+        d = dict(row)
+
+        def _fmt(val):
+            if not val or val == "unknown":
+                return None
+            return _parse_db_time(val, d.get("date") or _today_vn()).strftime("%H:%M:%S")
+
+        d["check_in_vn"]    = _fmt(d.get("check_in"))
+        d["check_out_vn"]   = _fmt(d.get("check_out"))
+        d["work_duration"]  = _fmt_duration(d.get("work_seconds") or 0)
+        return d
+
+    # ------------------------------------------------------------------
+    # In báo cáo ra console
+    # ------------------------------------------------------------------
+
+    def print_today(self):
+        """In bảng chấm công hôm nay ra console."""
+        rows  = self.get_today()
+        today = _today_vn()
+        print(f"\n{'='*65}")
+        print(f"  CHẤM CÔNG NGÀY {today} (GMT+7)")
+        print(f"{'='*65}")
+        print(f"  {'Mã NV':<10} {'Họ tên':<22} {'Vào':<10} {'Ra':<10} {'Giờ làm'}")
+        print(f"  {'-'*60}")
+        if not rows:
+            print("  (Chưa có dữ liệu)")
+        for r in rows:
+            print(
+                f"  {r['employee_id']:<10} "
+                f"{r['full_name']:<22} "
+                f"{r['check_in_vn'] or '--:--:--':<10} "
+                f"{r['check_out_vn'] or '--:--:--':<10} "
+                f"{r['work_duration'] if r['check_out_vn'] else '...'}"
+            )
+        print(f"{'='*65}\n")
