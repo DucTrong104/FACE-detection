@@ -1,9 +1,9 @@
-# OLPAI – Face Recognition & Automated Attendance System
+# Face Recognition & Automated Attendance System
 
 <p align="center">
   <strong>AI-Powered Face Recognition Attendance System</strong>
   <br>
-  Real-time face detection, face recognition and automated attendance management.
+  Real-time multi-face detection, face recognition and intent-based attendance management.
 </p>
 
 <p align="center">
@@ -11,47 +11,62 @@
   <img src="https://img.shields.io/badge/Python-3.12-blue.svg" alt="Python">
   <img src="https://img.shields.io/badge/ONNX_Runtime-DirectML-green.svg" alt="ONNX Runtime">
   <img src="https://img.shields.io/badge/Platform-Windows-lightgrey.svg" alt="Platform">
-  <img src="https://img.shields.io/badge/Status-Stable-brightgreen.svg" alt="Status">
+  <img src="https://img.shields.io/badge/Tests-39%20Passed-brightgreen.svg" alt="Tests">
 </p>
 
 ---
 
 ## 1. Introduction
 
-**OLPAI** is an AI-powered face recognition and automated attendance management system designed to identify registered employees in real time and record their attendance automatically.
+**OLPAI** is an AI-powered face recognition and attendance management system designed to identify registered employees in real time and manage attendance through explicit user confirmation.
 
-The system integrates face detection, facial feature extraction, vector similarity search and attendance management into a unified computer vision pipeline.
+The system integrates multi-face detection, facial feature extraction, vector similarity search, liveness challenge-response and attendance management into a unified computer vision pipeline.
 
 OLPAI uses **SCRFD** for face detection, **ArcFace** for face embedding extraction, **Qdrant** for facial vector storage and similarity search, and **SQLite** for attendance records.
 
-The application is designed to run on Windows with GPU acceleration through ONNX Runtime DirectML.
+The application is designed to run locally on Windows with GPU acceleration through ONNX Runtime DirectML on compatible hardware.
 
 ### Key objectives
 
-- Automate employee attendance using facial recognition.
-- Reduce manual attendance operations.
-- Provide real-time face identification.
-- Store and retrieve facial embeddings efficiently.
-- Maintain structured attendance records.
-- Provide a modular architecture for future development.
+- Automate employee identification using facial recognition.
+- Support multiple faces within a camera frame.
+- Reduce attendance errors caused by ambiguous face selection.
+- Require explicit CHECK_IN / CHECK_OUT intent and confirmation.
+- Improve attendance data integrity.
+- Provide real-time face identification and liveness challenge-response.
+- Maintain a modular architecture for future development.
 
 ---
 
 ## 2. Key Features
 
 ### Face Detection
+
 - Real-time face detection using SCRFD-10GF.
 - Five facial landmarks detection.
-- Face localization from webcam frames.
-- Support for facial alignment before recognition.
+- Multiple face detection within a single webcam frame.
+- Face localization and alignment.
+- Per-face error isolation to prevent one failed face from interrupting the processing of other faces.
 
 ### Face Recognition
+
 - ArcFace-based facial feature extraction.
 - 512-dimensional facial embeddings.
 - Cosine similarity-based identity matching.
 - Employee identification using registered face data.
+- Qdrant vector similarity search.
+
+### Multi-Face Recognition
+
+- Process multiple detected faces in a single frame.
+- Display detected faces independently.
+- Isolate recognition errors for individual faces.
+- Select one attendance candidate using a centered Priority Zone.
+- Prioritize the largest eligible face by bounding-box area.
+- Apply selection hysteresis and grace frames to reduce rapid switching.
 
 ### Employee Management
+
 - Register new employees.
 - Capture employee images using a webcam.
 - Register employees from image folders.
@@ -60,20 +75,45 @@ The application is designed to run on Windows with GPU acceleration through ONNX
 - Delete employee records and associated face vectors.
 - Check duplicate employee IDs.
 
-### Automated Attendance
-- Automatic employee identification.
-- CHECK_IN and CHECK_OUT operations.
-- Attendance countdown: 3–2–1.
-- Automatic attendance window closing.
-- Attendance data stored in SQLite.
-- Working duration calculation.
+### Intent-Based Attendance
 
-### Performance and Visualization
+- Explicit CHECK_IN and CHECK_OUT selection.
+- Require the selected employee to remain continuously identified.
+- Require liveness validation before attendance intent is accepted.
+- Display a final confirmation containing employee information and attendance action.
+- Record attendance only after explicit confirmation.
+- Cancel pending confirmation when face continuity is lost or identity changes.
+- Reject stale recognition results.
+- Prevent duplicate and invalid attendance transitions.
+
+### Liveness Challenge-Response
+
+- Randomized challenge-response mechanism.
+- Head-turn and face-distance challenges.
+- Challenge timeout.
+- Liveness validation bound to the selected employee and face tracking continuity.
+
+**Note:** The current liveness mechanism is experimental and is not a production-grade presentation attack detection system.
+
+### Admin Dashboard and Reports
+
+- Independent Tkinter administration dashboard.
+- Attendance record search and filtering.
+- Date-range filtering.
+- Dashboard attendance statistics.
+- Paginated attendance records.
+- CSV export using UTF-8 BOM encoding.
+- Export all records matching the current filters.
+
+### Performance, Logging and Stability
+
 - Separate UI and Worker threads.
 - GPU inference through ONNX Runtime DirectML.
-- Qdrant vector similarity search.
-- Real-time webcam processing.
-- Face and vector visualization utilities.
+- Rotating application logs.
+- Resource monitoring for RAM and CPU.
+- SQLite database backup and restore validation.
+- Graceful handling of worker errors.
+- Safe camera worker shutdown.
 
 ---
 
@@ -82,39 +122,53 @@ The application is designed to run on Windows with GPU acceleration through ONNX
 OLPAI follows a modular computer vision architecture.
 
 ```text
-                 WEBCAM INPUT
-                      |
-                      v
-              VIDEO FRAME CAPTURE
-                      |
-                      v
-             SCRFD-10GF DETECTION
-              Face + 5 Landmarks
-                      |
-                      v
-               FACE ALIGNMENT
-                  112 x 112
-                      |
-                      v
-             ARCFACE EMBEDDING
-                512-D VECTOR
-                      |
-                      v
-              QDRANT VECTOR DB
-              COSINE SIMILARITY
-                      |
-                      v
-              IDENTITY MATCHING
-                      |
-                      v
-             ATTENDANCE PROCESSING
-                CHECK_IN / OUT
-                      |
-                      v
-                SQLITE DATABASE
-                      |
-                      v
-                 USER INTERFACE
+                    WEBCAM INPUT
+                         |
+                         v
+                 VIDEO FRAME CAPTURE
+                         |
+                         v
+                 SCRFD-10GF DETECTION
+                  Multiple Faces
+                   + 5 Landmarks
+                         |
+                         v
+                   FACE ALIGNMENT
+                      112 x 112
+                         |
+                         v
+                 ARCFACE EMBEDDING
+                    512-D VECTOR
+                         |
+                         v
+                  QDRANT VECTOR DB
+                  COSINE SIMILARITY
+                         |
+                         v
+                  IDENTITY MATCHING
+                         |
+                         v
+                 PRIORITY ZONE SELECTOR
+                  Centered Fixed Zone
+                         |
+                         v
+                  SELECTED EMPLOYEE
+                         |
+                         v
+                 LIVENESS CHALLENGE
+                         |
+                         v
+                 ATTENDANCE INTENT
+                   CHECK_IN / OUT
+                         |
+                         v
+                 FINAL CONFIRMATION
+                         |
+                         v
+                 SQLITE DATABASE
+                         |
+                         v
+                    USER INTERFACE
 ```
 
 ### Technology Stack
@@ -130,6 +184,8 @@ OLPAI follows a modular computer vision architecture.
 | Relational Database | SQLite |
 | Image Processing | OpenCV |
 | Numerical Processing | NumPy |
+| Administration UI | Tkinter |
+| Camera UI | OpenCV |
 | UI Processing | Main Thread + Worker Thread |
 
 ---
@@ -150,7 +206,7 @@ OLPAI uses the InsightFace `buffalo_l` pretrained model package.
 
 **Step 1 – Face Detection**
 
-SCRFD detects faces and estimates five facial landmarks.
+SCRFD detects multiple faces and estimates five facial landmarks in each frame.
 
 **Step 2 – Face Alignment**
 
@@ -168,9 +224,19 @@ Qdrant retrieves the closest registered facial vectors using cosine similarity.
 
 The similarity score is compared against the configured recognition threshold.
 
-**Step 6 – Attendance Recording**
+**Step 6 – Priority Selection**
 
-When an employee is recognized, the attendance module processes the appropriate CHECK_IN or CHECK_OUT operation.
+The Priority Zone Selector determines which recognized employee is eligible for attendance interaction.
+
+Only faces whose bounding-box center falls inside the centered Priority Zone are eligible. When multiple eligible faces are present, the selector prioritizes the largest bounding-box area.
+
+**Step 7 – Liveness Validation**
+
+The selected employee must pass the configured liveness challenge before requesting attendance.
+
+**Step 8 – Attendance Intent and Confirmation**
+
+The employee selects CHECK_IN or CHECK_OUT. The system revalidates identity continuity and displays a final confirmation before writing the attendance record.
 
 ---
 
@@ -182,15 +248,26 @@ face_recognition_pipeline/
 ├── core/
 │   ├── __init__.py
 │   ├── attendance_db.py
+│   ├── attendance_session.py
+│   ├── backup.py
 │   ├── config.py
 │   ├── face_detector.py
 │   ├── face_recognizer.py
 │   ├── font_utils.py
+│   ├── logging_config.py
+│   ├── liveness.py
 │   ├── pipeline.py
+│   ├── resource_monitor.py
+│   ├── test_stability.py
+│   ├── test_v151_multiface_intent.py
 │   ├── vector_store.py
 │   └── vector_visualizer.py
 │
+├── evaluation/
+│   └── README.md
+│
 ├── scripts/
+│   ├── admin_dashboard.py
 │   ├── register_employee.py
 │   ├── test_camera.py
 │   └── visualize_pipeline.py
@@ -209,13 +286,15 @@ face_recognition_pipeline/
 │
 ├── qdrant_storage/
 │
+├── backups/
+│
 ├── .gitignore
 ├── requirements.txt
 ├── README.md
 └── start.py
 ```
 
-**Note:** Model files, employee face data, databases and runtime storage are local runtime assets. They are intentionally excluded from the Git repository.
+**Note:** This is a representative project structure. Model files, employee face data, databases and runtime storage are local runtime assets. They are intentionally excluded from the Git repository.
 
 ---
 
@@ -288,7 +367,7 @@ Required model files include:
 - `det_10g.onnx`
 - `w600k_r50.onnx`
 
-The additional model files should also be supplied if required by the configured InsightFace model package.
+Additional model files should also be supplied if required by the configured InsightFace model package.
 
 **Important:** The pretrained model weights are not included in this Git repository. Check the applicable model licensing terms before commercial deployment.
 
@@ -326,6 +405,12 @@ Register an employee:
 
 ```powershell
 python start.py --register
+```
+
+Open the administration dashboard:
+
+```powershell
+python start.py --dashboard
 ```
 
 Visualize the recognition pipeline:
@@ -393,6 +478,20 @@ The attendance database includes fields such as:
 
 Timestamps are recorded using the GMT+7 time zone.
 
+### Backup and Restore
+
+The backup module provides SQLite database backup and restore operations.
+
+Database validation includes:
+
+- SQLite integrity check using `PRAGMA integrity_check`.
+- Verification that the required `attendance` table exists.
+- Validation of backup and restored database files.
+- Temporary-file restoration before replacing the original database.
+- Cleanup of temporary files when restoration fails.
+
+**Important:** Stop the application before manually copying the Qdrant Local storage directory. Qdrant Local storage should not be treated as a hot-backup target while the camera application is running.
+
 ---
 
 ## 11. Recognition Configuration
@@ -433,6 +532,8 @@ Responsible for:
 - User interface operations.
 - Webcam display.
 - User interaction.
+- Priority Zone visualization.
+- Attendance intent and confirmation.
 - Attendance feedback.
 
 ### Worker Thread
@@ -444,6 +545,23 @@ Responsible for:
 - Embedding extraction.
 - Vector similarity search.
 - Recognition processing.
+
+The worker publishes recognition results with their capture timestamps and sequence numbers. The main thread processes new results and controls the attendance session.
+
+### Multi-Face Processing
+
+Each detected face is processed independently.
+
+An error during recognition of one face is isolated and reported without interrupting the processing of other faces in the same frame.
+
+The Priority Zone Selector uses:
+
+- A centered zone covering 40% of frame width and 55% of frame height.
+- Bounding-box center inclusion.
+- Largest eligible bounding-box area as the selection priority.
+- Hysteresis and grace frames to reduce selection instability.
+
+Bounding-box area is only an approximate proximity indicator and does not represent actual physical distance.
 
 ### GPU Acceleration
 
@@ -467,8 +585,11 @@ Recommended deployment practices:
 - Protect environment variables and credentials.
 - Obtain appropriate authorization and consent before biometric data collection.
 - Define data retention and deletion policies.
+- Restrict access to attendance records and administration functions.
 
-OLPAI v1.0.0 should not be considered a complete biometric security or anti-spoofing solution without additional security testing.
+OLPAI is designed for local processing using local model files, Qdrant Local and SQLite. Network behavior should still be audited before making strict claims about zero outbound traffic.
+
+The current liveness challenge is experimental and should not be considered a complete biometric security or anti-spoofing solution.
 
 ---
 
@@ -476,13 +597,18 @@ OLPAI v1.0.0 should not be considered a complete biometric security or anti-spoo
 
 The following areas require further validation or development:
 
-- Recognition threshold calibration.
+- Recognition threshold calibration on independent datasets.
 - Independent recognition accuracy evaluation.
-- Presentation attack detection and anti-spoofing.
+- Production-grade presentation attack detection.
+- Real-world multi-face camera testing.
 - Multi-camera concurrency testing.
-- Backup and recovery procedures.
-- Administrative dashboard and reporting.
+- Hardware-specific performance benchmarking.
 - Production deployment hardening.
+- Further access-control and security testing.
+
+The current Priority Zone selection uses bounding-box geometry and does not guarantee that the selected employee is physically the closest person to the camera.
+
+The attendance confirmation flow validates identity continuity and requires an explicit UI confirmation. However, a keyboard confirmation alone cannot cryptographically prove that the recognized employee personally initiated the action.
 
 The system should be tested under real operating conditions before production deployment.
 
@@ -498,27 +624,80 @@ The system should be tested under real operating conditions before production de
 - [x] Qdrant Local vector storage.
 - [x] SQLite attendance database.
 - [x] Employee registration utility.
-- [x] Automated CHECK_IN / CHECK_OUT.
+- [x] CHECK_IN / CHECK_OUT attendance operations.
 - [x] GPU inference using DirectML.
 - [x] Worker-thread processing architecture.
 
+### Version 1.1.0 – Recognition Evaluation
+
+- [x] Recognition evaluation module.
+- [x] FAR, FRR, TAR and EER metrics.
+- [x] ROC curve and score distribution visualization.
+- [x] Evaluation independent of attendance processing.
+
+### Version 1.2.0 – Basic Anti-Spoofing Demonstration
+
+- [x] Experimental challenge-response liveness.
+- [x] Head-turn challenges.
+- [x] Face-distance challenge.
+- [x] Challenge timeout.
+
+### Version 1.3.0 – Attendance Logic and Data Integrity
+
+- [x] Improved attendance state validation.
+- [x] Duplicate attendance prevention.
+- [x] Attendance data integrity improvements.
+
+### Version 1.4.0 – Admin Dashboard and Reports
+
+- [x] Tkinter administration dashboard.
+- [x] Attendance search and filtering.
+- [x] Date-range filtering.
+- [x] Dashboard statistics.
+- [x] Paginated attendance records.
+- [x] CSV export.
+
+### Version 1.5.0 – Testing, Logging, Backup and Stability
+
+- [x] Automated stability tests.
+- [x] Rotating application logs.
+- [x] Resource monitoring.
+- [x] SQLite backup and restore validation.
+- [x] Improved worker exception handling.
+- [x] Safer camera worker shutdown.
+
+### Version 1.5.1 – Multi-Face Recognition and Intent-Based Attendance
+
+- [x] Multi-face recognition processing.
+- [x] Per-face error isolation.
+- [x] Priority Zone selection.
+- [x] Largest-face priority selection.
+- [x] Selection hysteresis and grace frames.
+- [x] Explicit CHECK_IN / CHECK_OUT intent.
+- [x] Final attendance confirmation.
+- [x] Face identity and bounding-box continuity validation.
+- [x] Recognition result freshness validation.
+- [x] Liveness validation bound to the selected employee.
+- [x] Attendance cancellation on tracking loss or identity change.
+- [x] Unit tests for multi-face and attendance session logic.
+
 ### Future Development
 
-- [ ] Recognition benchmark and threshold calibration.
-- [ ] Anti-spoofing and liveness detection.
-- [ ] Attendance dashboard.
-- [ ] Excel attendance export.
-- [ ] Role-based access control.
+- [ ] Independent recognition benchmark and threshold calibration.
+- [ ] Production-grade anti-spoofing.
+- [ ] Real-world multi-face camera validation.
 - [ ] Multi-camera support.
-- [ ] Automated database backup.
+- [ ] Role-based access control.
 - [ ] Production deployment and monitoring.
+- [ ] Further security and privacy hardening.
 
 ---
 
 ## 16. Version
 
-**Current Version:** v1.0.0  
-**Release:** Initial OLPAI release  
+**Current Version:** v1.5.1  
+**Release:** Multi-Face Recognition & Intent-Based Attendance  
+**Branch:** `feature/multiface-intent-attendance`  
 **Repository:** https://github.com/DucTrong104/FACE-detection
 
 ---
@@ -540,28 +719,90 @@ GitHub: https://github.com/DucTrong104
 ---
 
 <p align="center">
-  <strong>OLPAI v1.0.0</strong>
+  <strong>OLPAI v1.5.1</strong>
   <br>
   AI-powered attendance automation.
 </p>
 
+---
+
+## Recognition Evaluation (v1.1.0)
+
+The `evaluation/` module supports independent face recognition evaluation, including:
+
+- False Acceptance Rate (FAR).
+- False Rejection Rate (FRR).
+- True Acceptance Rate (TAR).
+- Equal Error Rate (EER).
+- Score distribution visualization.
+- ROC curve analysis.
+
+The evaluation module is designed to assess recognition performance independently of the attendance workflow.
+
+See the detailed documentation at [evaluation/README.md](evaluation/README.md).
 
 ---
 
-## Đánh giá hiệu năng (v1.1.0)
+## Basic Anti-Spoofing – Liveness (v1.2.0 Experimental)
 
-Module `evaluation/` hỗ trợ đánh giá độ chính xác nhận diện (FAR, FRR, TAR, EER, biểu đồ phân phối & ROC) độc lập với hệ thống chấm công. Xem hướng dẫn chi tiết tại [evaluation/README.md](evaluation/README.md).
+The system includes an experimental **Challenge-Response** mechanism in `core/liveness.py` before allowing attendance intent:
 
----
+- Randomized challenge selection:
+  - Turn head LEFT.
+  - Turn head RIGHT.
+  - Move closer to the camera.
+- Challenge timeout: 8 seconds.
+- Validation based on SCRFD five-point facial landmarks and bounding-box size.
+- Liveness state is associated with the selected employee and face continuity.
 
-## Chống giả mạo cơ bản — Liveness (v1.2.0 Experimental)
+**Limitations:** This is a basic experimental mechanism intended for demonstration purposes. It does not replace specialized anti-spoofing systems such as 3D, infrared or passive liveness detection. Real-world testing is required before evaluating its reliability.
 
-Hệ thống bổ sung cơ chế **Challenge-Response** thử nghiệm trong `core/liveness.py` trước khi cho phép chấm công `CHECK_IN` / `CHECK_OUT`:
-- Yêu cầu người dùng thực hiện ngẫu nhiên một thử thách (`Quay đầu sang TRÁI`, `Quay đầu sang PHẢI`, hoặc `Tiến SÁT camera hơn`) trong thời gian giới hạn (`8s`).
-- Kiểm tra dựa trên 5-point landmarks của SCRFD và kích thước bounding box (không dùng nháy mắt do 5 điểm landmarks chưa đủ tin cậy).
-- **Giới hạn:** Đây là cơ chế thử nghiệm mức cơ bản cho đồ án, chưa thay thế các hệ thống anti-spoofing chuyên sâu (3D/IR/passive liveness) và cần kiểm thử thực tế trước khi đánh giá độ tin cậy.
+Run liveness unit tests:
 
-**Chạy unit test liveness:**
 ```powershell
-d:\OLPAI\.venv\Scripts\python.exe -m unittest core/test_liveness.py -v
+D:\OLPAI\.venv\Scripts\python.exe -m unittest core/test_liveness.py -v
 ```
+
+---
+
+## Multi-Face Recognition and Intent-Based Attendance (v1.5.1)
+
+Version 1.5.1 introduces a new attendance interaction flow designed to reduce incorrect attendance attribution when multiple people appear in the camera frame.
+
+### Priority Zone
+
+- A fixed centered rectangle covering 40% of frame width and 55% of frame height.
+- Only recognized faces whose bounding-box center falls inside the zone are eligible.
+- The largest eligible face is prioritized.
+- Hysteresis and grace frames reduce rapid switching between candidates.
+
+### Attendance Interaction
+
+1. The system detects and recognizes faces.
+2. The Priority Zone Selector selects one eligible employee.
+3. The selected employee completes the liveness challenge.
+4. The user selects CHECK_IN or CHECK_OUT.
+5. The system validates identity continuity and recognition freshness.
+6. A final confirmation is displayed.
+7. Attendance is recorded only after confirmation.
+
+Pending attendance is cancelled when the selected face disappears, tracking continuity is lost, or the recognized identity changes.
+
+### Test Results
+
+The v1.5.1 unit test suite includes tests for:
+
+- Multi-face error isolation.
+- Priority Zone geometry and selection.
+- Selection hysteresis and grace frames.
+- Explicit attendance intent.
+- CHECK_IN and CHECK_OUT validation.
+- Duplicate attendance prevention.
+- Face continuity and tracking loss.
+- Recognition result freshness.
+- Liveness identity and bounding-box validation.
+- Database error handling.
+
+**Latest reported result:** 39/39 unit tests passed.
+
+Hardware-level multi-face camera validation remains outstanding.
