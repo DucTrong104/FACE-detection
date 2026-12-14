@@ -44,6 +44,7 @@ from core.pipeline import FaceRecognitionPipeline, RecognitionStatus, FrameResul
 from core.config import config
 from core.attendance_db import AttendanceDB
 from core.font_utils import put_text_vi, put_text_box_vi, measure_text
+from core.liveness import LivenessChallenge
 
 
 # ------------------------------------------------------------------
@@ -471,6 +472,7 @@ def run_camera(pipeline: FaceRecognitionPipeline) -> None:
 
     countdown_start: float | None = None
     countdown_emp_id: str | None = None
+    liveness = LivenessChallenge(timeout_sec=8.0)
 
     try:
         while True:
@@ -520,37 +522,52 @@ def run_camera(pipeline: FaceRecognitionPipeline) -> None:
                     recognized_faces,
                     key=lambda f: (f.detected_face.bbox[2] - f.detected_face.bbox[0]) * (f.detected_face.bbox[3] - f.detected_face.bbox[1]),
                 )
-                face_h = target.detected_face.bbox[3] - target.detected_face.bbox[1]
-                ratio = face_h / max(h_img, 1)
+                liveness_state = liveness.update(
+                    target.employee_id,
+                    target.detected_face.landmarks,
+                    target.detected_face.bbox,
+                    h_img,
+                )
 
-                if ratio < 0.22:
-                    guide_text = "Vui lòng tiến sát camera hơn"
-                    guide_color = (0, 200, 255)
+                if liveness_state is None or not liveness_state.passed:
                     countdown_start = None
                     countdown_emp_id = None
-                elif ratio > 0.65:
-                    guide_text = "Vui lòng lùi ra xa một chút"
-                    guide_color = (0, 165, 255)
-                    countdown_start = None
-                    countdown_emp_id = None
+                    if liveness_state is not None:
+                        guide_text = liveness_state.prompt
+                        guide_color = (0, 120, 255) if liveness_state.timed_out else (0, 220, 255)
                 else:
-                    if countdown_start is None or countdown_emp_id != target.employee_id:
-                        countdown_start = time.time()
-                        countdown_emp_id = target.employee_id
+                    face_h = target.detected_face.bbox[3] - target.detected_face.bbox[1]
+                    ratio = face_h / max(h_img, 1)
 
-                    elapsed = time.time() - countdown_start
-                    remaining = 3 - int(elapsed)
-                    if remaining > 0:
-                        guide_text = f"Giữ nguyên ({target.full_name})... Chụp sau: {remaining}"
-                        guide_color = (0, 255, 120)
+                    if ratio < 0.22:
+                        guide_text = "Vui lòng tiến sát camera hơn"
+                        guide_color = (0, 200, 255)
+                        countdown_start = None
+                        countdown_emp_id = None
+                    elif ratio > 0.65:
+                        guide_text = "Vui lòng lùi ra xa một chút"
+                        guide_color = (0, 165, 255)
+                        countdown_start = None
+                        countdown_emp_id = None
                     else:
-                        # Đếm ngược xong → chụp và ghi nhận check-in / check-out rồi đóng app
-                        trigger_attendance(pipeline, db, frame_result)
-                        draw_attendance_overlay(display)
-                        cv2.imshow(window_name, display)
-                        cv2.waitKey(1500)
-                        captured_done = True
+                        if countdown_start is None or countdown_emp_id != target.employee_id:
+                            countdown_start = time.time()
+                            countdown_emp_id = target.employee_id
+
+                        elapsed = time.time() - countdown_start
+                        remaining = 3 - int(elapsed)
+                        if remaining > 0:
+                            guide_text = f"Giữ nguyên ({target.full_name})... Chụp sau: {remaining}"
+                            guide_color = (0, 255, 120)
+                        else:
+                            # Đếm ngược xong → chụp và ghi nhận check-in / check-out rồi đóng app
+                            trigger_attendance(pipeline, db, frame_result)
+                            draw_attendance_overlay(display)
+                            cv2.imshow(window_name, display)
+                            cv2.waitKey(1500)
+                            captured_done = True
             else:
+                liveness.reset()
                 countdown_start = None
                 countdown_emp_id = None
 
