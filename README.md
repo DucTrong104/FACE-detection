@@ -551,3 +551,17 @@ GitHub: https://github.com/DucTrong104
 ## Đánh giá hiệu năng (v1.1.0)
 
 Module `evaluation/` hỗ trợ đánh giá độ chính xác nhận diện (FAR, FRR, TAR, EER, biểu đồ phân phối & ROC) độc lập với hệ thống chấm công. Xem hướng dẫn chi tiết tại [evaluation/README.md](evaluation/README.md).
+
+---
+
+## Chống giả mạo cơ bản — Liveness (v1.2.0 Experimental)
+
+Hệ thống bổ sung cơ chế **Challenge-Response** thử nghiệm trong `core/liveness.py` trước khi cho phép chấm công `CHECK_IN` / `CHECK_OUT`:
+- Yêu cầu người dùng thực hiện ngẫu nhiên một thử thách (`Quay đầu sang TRÁI`, `Quay đầu sang PHẢI`, hoặc `Tiến SÁT camera hơn`) trong thời gian giới hạn (`8s`).
+- Kiểm tra dựa trên 5-point landmarks của SCRFD và kích thước bounding box (không dùng nháy mắt do 5 điểm landmarks chưa đủ tin cậy).
+- **Giới hạn:** Đây là cơ chế thử nghiệm mức cơ bản cho đồ án, chưa thay thế các hệ thống anti-spoofing chuyên sâu (3D/IR/passive liveness) và cần kiểm thử thực tế trước khi đánh giá độ tin cậy.
+
+**Chạy unit test liveness:**
+```powershell
+d:\OLPAI\.venv\Scripts\python.exe -m unittest core/test_liveness.py -v
+```
