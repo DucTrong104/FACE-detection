@@ -544,3 +544,10 @@ GitHub: https://github.com/DucTrong104
   <br>
   AI-powered attendance automation.
 </p>
+
+
+---
+
+## Đánh giá hiệu năng (v1.1.0)
+
+Module `evaluation/` hỗ trợ đánh giá độ chính xác nhận diện (FAR, FRR, TAR, EER, biểu đồ phân phối & ROC) độc lập với hệ thống chấm công. Xem hướng dẫn chi tiết tại [evaluation/README.md](evaluation/README.md).
