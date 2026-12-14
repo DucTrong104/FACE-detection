@@ -1,345 +1,808 @@
-# OLPAI – Face Recognition Attendance System
+# OLPAI – Face Recognition & Automated Attendance System
 
-Hệ thống chấm công sử dụng công nghệ nhận diện khuôn mặt, xây dựng bằng Python, InsightFace, ONNX Runtime và Qdrant. OLPAI hỗ trợ đăng ký nhân viên, nhận diện khuôn mặt qua camera, ghi nhận chấm công và quản lý lịch sử thông qua giao diện quản trị.
+<p align="center">
+  <strong>AI-Powered Face Recognition Attendance System</strong>
+  <br>
+  Real-time multi-face detection, face recognition and intent-based attendance management.
+</p>
 
-**Repository:** https://github.com/DucTrong104/FACE-detection
-
-**Current version:** `v1.5.0`
+<p align="center">
+  <img src="https://img.shields.io/badge/version-1.5.1-blue.svg" alt="Version">
+  <img src="https://img.shields.io/badge/Python-3.12-blue.svg" alt="Python">
+  <img src="https://img.shields.io/badge/ONNX_Runtime-DirectML-green.svg" alt="ONNX Runtime">
+  <img src="https://img.shields.io/badge/Platform-Windows-lightgrey.svg" alt="Platform">
+  <img src="https://img.shields.io/badge/Tests-39%20Passed-brightgreen.svg" alt="Tests">
+</p>
 
 ---
 
-## 1. Giới thiệu
+## 1. Introduction
 
-OLPAI được phát triển nhằm xây dựng một hệ thống chấm công tự động dựa trên nhận diện khuôn mặt.
+**OLPAI** is an AI-powered face recognition and attendance management system designed to identify registered employees in real time and manage attendance through explicit user confirmation.
 
-Các chức năng chính:
+The system integrates multi-face detection, facial feature extraction, vector similarity search, liveness challenge-response and attendance management into a unified computer vision pipeline.
 
-- Phát hiện khuôn mặt từ camera.
-- Trích xuất đặc trưng khuôn mặt (Face Embedding).
-- Nhận diện nhân viên bằng so khớp vector.
-- Đăng ký và quản lý dữ liệu khuôn mặt nhân viên.
-- Ghi nhận CHECK_IN và CHECK_OUT.
-- Hỗ trợ kiểm tra Liveness ở mức demonstration.
-- Quản lý lịch sử chấm công qua Admin Dashboard.
-- Xuất báo cáo CSV.
-- Sao lưu và khôi phục SQLite.
-- Logging và giám sát tài nguyên hệ thống.
+OLPAI uses **SCRFD** for face detection, **ArcFace** for face embedding extraction, **Qdrant** for facial vector storage and similarity search, and **SQLite** for attendance records.
 
-## 2. Công nghệ sử dụng
+The application is designed to run locally on Windows with GPU acceleration through ONNX Runtime DirectML on compatible hardware.
 
-| Thành phần | Công nghệ |
-|---|---|
-| Programming Language | Python 3.12 |
-| Face Detection | InsightFace – SCRFD |
-| Face Recognition | InsightFace – ArcFace |
-| Model Runtime | ONNX Runtime |
-| GPU Acceleration | DirectML |
-| Vector Database | Qdrant |
-| Relational Database | SQLite |
-| GUI | OpenCV, Tkinter, Pillow |
-| Testing | Python unittest |
-| Version Control | Git, GitHub |
+### Key objectives
 
-### AI Models
+- Automate employee identification using facial recognition.
+- Support multiple faces within a camera frame.
+- Reduce attendance errors caused by ambiguous face selection.
+- Require explicit CHECK_IN / CHECK_OUT intent and confirmation.
+- Improve attendance data integrity.
+- Provide real-time face identification and liveness challenge-response.
+- Maintain a modular architecture for future development.
 
-OLPAI sử dụng các model thuộc bộ InsightFace `buffalo_l`:
+---
 
-| Model | Chức năng |
-|---|---|
-| `det_10g.onnx` | Phát hiện khuôn mặt và facial landmarks |
-| `w600k_r50.onnx` | Trích xuất face embedding 512 chiều |
-| `1k3d68.onnx` | Hỗ trợ ước lượng landmark 3D |
-| `2d106det.onnx` | Phát hiện 106 facial landmarks |
-| `genderage.onnx` | Ước lượng giới tính và độ tuổi |
+## 2. Key Features
 
-Các model bổ trợ có thể không được sử dụng trong luồng xử lý chính.
+### Face Detection
 
-**Lưu ý:** Cần kiểm tra điều khoản giấy phép của InsightFace và các model pretrained trước khi triển khai thương mại.
+- Real-time face detection using SCRFD-10GF.
+- Five facial landmarks detection.
+- Multiple face detection within a single webcam frame.
+- Face localization and alignment.
+- Per-face error isolation to prevent one failed face from interrupting the processing of other faces.
 
-## 3. Kiến trúc hệ thống
+### Face Recognition
+
+- ArcFace-based facial feature extraction.
+- 512-dimensional facial embeddings.
+- Cosine similarity-based identity matching.
+- Employee identification using registered face data.
+- Qdrant vector similarity search.
+
+### Multi-Face Recognition
+
+- Process multiple detected faces in a single frame.
+- Display detected faces independently.
+- Isolate recognition errors for individual faces.
+- Select one attendance candidate using a centered Priority Zone.
+- Prioritize the largest eligible face by bounding-box area.
+- Apply selection hysteresis and grace frames to reduce rapid switching.
+
+### Employee Management
+
+- Register new employees.
+- Capture employee images using a webcam.
+- Register employees from image folders.
+- Batch employee registration.
+- List registered employees.
+- Delete employee records and associated face vectors.
+- Check duplicate employee IDs.
+
+### Intent-Based Attendance
+
+- Explicit CHECK_IN and CHECK_OUT selection.
+- Require the selected employee to remain continuously identified.
+- Require liveness validation before attendance intent is accepted.
+- Display a final confirmation containing employee information and attendance action.
+- Record attendance only after explicit confirmation.
+- Cancel pending confirmation when face continuity is lost or identity changes.
+- Reject stale recognition results.
+- Prevent duplicate and invalid attendance transitions.
+
+### Liveness Challenge-Response
+
+- Randomized challenge-response mechanism.
+- Head-turn and face-distance challenges.
+- Challenge timeout.
+- Liveness validation bound to the selected employee and face tracking continuity.
+
+**Note:** The current liveness mechanism is experimental and is not a production-grade presentation attack detection system.
+
+### Admin Dashboard and Reports
+
+- Independent Tkinter administration dashboard.
+- Attendance record search and filtering.
+- Date-range filtering.
+- Dashboard attendance statistics.
+- Paginated attendance records.
+- CSV export using UTF-8 BOM encoding.
+- Export all records matching the current filters.
+
+### Performance, Logging and Stability
+
+- Separate UI and Worker threads.
+- GPU inference through ONNX Runtime DirectML.
+- Rotating application logs.
+- Resource monitoring for RAM and CPU.
+- SQLite database backup and restore validation.
+- Graceful handling of worker errors.
+- Safe camera worker shutdown.
+
+---
+
+## 3. System Architecture
+
+OLPAI follows a modular computer vision architecture.
 
 ```text
-                    CAMERA INPUT
+                    WEBCAM INPUT
                          |
                          v
-                  FACE DETECTION
-                      SCRFD
+                 VIDEO FRAME CAPTURE
                          |
                          v
-                 FACE ALIGNMENT
+                 SCRFD-10GF DETECTION
+                  Multiple Faces
+                   + 5 Landmarks
                          |
                          v
-                FEATURE EXTRACTION
-                      ArcFace
+                   FACE ALIGNMENT
+                      112 x 112
                          |
                          v
-                 FACE EMBEDDING
-                     512-D
+                 ARCFACE EMBEDDING
+                    512-D VECTOR
                          |
                          v
-                FACE RECOGNITION
-                  Qdrant Search
+                  QDRANT VECTOR DB
+                  COSINE SIMILARITY
                          |
-              +----------+----------+
-              |                     |
-          Recognized            Unknown
-              |
-              v
-         LIVENESS CHECK
-              |
-              v
-        ATTENDANCE LOGIC
-          CHECK_IN/OUT
-              |
-         +----+----+
-         |         |
-         v         v
-       SQLite    ADMIN DASHBOARD
-                    |
-                    v
-               CSV REPORTS
+                         v
+                  IDENTITY MATCHING
+                         |
+                         v
+                 PRIORITY ZONE SELECTOR
+                  Centered Fixed Zone
+                         |
+                         v
+                  SELECTED EMPLOYEE
+                         |
+                         v
+                 LIVENESS CHALLENGE
+                         |
+                         v
+                 ATTENDANCE INTENT
+                   CHECK_IN / OUT
+                         |
+                         v
+                 FINAL CONFIRMATION
+                         |
+                         v
+                 SQLITE DATABASE
+                         |
+                         v
+                    USER INTERFACE
 ```
 
-### Các thành phần chính
+### Technology Stack
 
-| Thành phần | Trách nhiệm |
+| Component | Technology |
 |---|---|
-| Face Detection | Phát hiện và xác định vị trí khuôn mặt |
-| Face Alignment | Căn chỉnh khuôn mặt trước khi trích xuất đặc trưng |
-| Face Recognition | So khớp embedding để xác định nhân viên |
-| Qdrant | Lưu trữ và tìm kiếm vector khuôn mặt |
-| Attendance Logic | Xử lý nghiệp vụ chấm công |
-| SQLite | Lưu lịch sử chấm công |
-| Liveness | Thực hiện challenge kiểm tra sự hiện diện |
-| Admin Dashboard | Tra cứu, thống kê và xuất báo cáo |
-| Logging | Ghi nhận hoạt động và lỗi |
-| Backup | Sao lưu và khôi phục dữ liệu SQLite |
+| Programming Language | Python 3.12 |
+| Face Detection | SCRFD-10GF |
+| Face Recognition | ArcFace |
+| Model Format | ONNX |
+| Inference Runtime | ONNX Runtime DirectML |
+| Vector Database | Qdrant Local |
+| Relational Database | SQLite |
+| Image Processing | OpenCV |
+| Numerical Processing | NumPy |
+| Administration UI | Tkinter |
+| Camera UI | OpenCV |
+| UI Processing | Main Thread + Worker Thread |
 
-## 4. Cấu trúc dự án
+---
+
+## 4. AI Models
+
+OLPAI uses the InsightFace `buffalo_l` pretrained model package.
+
+| Model | Purpose |
+|---|---|
+| `det_10g.onnx` | SCRFD face detection and five landmarks |
+| `w600k_r50.onnx` | ArcFace face embedding extraction |
+| `1k3d68.onnx` | 3D facial landmark model |
+| `2d106det.onnx` | 2D facial landmark model |
+| `genderage.onnx` | Age and gender estimation |
+
+### Recognition Pipeline
+
+**Step 1 – Face Detection**
+
+SCRFD detects multiple faces and estimates five facial landmarks in each frame.
+
+**Step 2 – Face Alignment**
+
+Detected faces are aligned using facial landmarks and normalized to the ArcFace input size of 112 × 112 pixels.
+
+**Step 3 – Feature Extraction**
+
+ArcFace converts each aligned face into a 512-dimensional embedding vector.
+
+**Step 4 – Similarity Search**
+
+Qdrant retrieves the closest registered facial vectors using cosine similarity.
+
+**Step 5 – Identity Verification**
+
+The similarity score is compared against the configured recognition threshold.
+
+**Step 6 – Priority Selection**
+
+The Priority Zone Selector determines which recognized employee is eligible for attendance interaction.
+
+Only faces whose bounding-box center falls inside the centered Priority Zone are eligible. When multiple eligible faces are present, the selector prioritizes the largest bounding-box area.
+
+**Step 7 – Liveness Validation**
+
+The selected employee must pass the configured liveness challenge before requesting attendance.
+
+**Step 8 – Attendance Intent and Confirmation**
+
+The employee selects CHECK_IN or CHECK_OUT. The system revalidates identity continuity and displays a final confirmation before writing the attendance record.
+
+---
+
+## 5. Project Structure
 
 ```text
-FACE-detection/
+face_recognition_pipeline/
 │
 ├── core/
-│   ├── backup.py
-│   ├── logging_config.py
-│   ├── resource_monitor.py
+│   ├── __init__.py
 │   ├── attendance_db.py
+│   ├── attendance_session.py
+│   ├── backup.py
+│   ├── config.py
+│   ├── face_detector.py
+│   ├── face_recognizer.py
+│   ├── font_utils.py
+│   ├── logging_config.py
 │   ├── liveness.py
-│   └── ...
-│
-├── scripts/
-│   ├── register_employee.py
-│   ├── admin_dashboard.py
-│   ├── test_camera.py
-│   └── ...
+│   ├── pipeline.py
+│   ├── resource_monitor.py
+│   ├── test_stability.py
+│   ├── test_v151_multiface_intent.py
+│   ├── vector_store.py
+│   └── vector_visualizer.py
 │
 ├── evaluation/
-│   └── ...
+│   └── README.md
+│
+├── scripts/
+│   ├── admin_dashboard.py
+│   ├── register_employee.py
+│   ├── test_camera.py
+│   └── visualize_pipeline.py
+│
+├── models/
+│   └── models/
+│       └── buffalo_l/
+│           ├── det_10g.onnx
+│           ├── w600k_r50.onnx
+│           ├── 1k3d68.onnx
+│           ├── 2d106det.onnx
+│           └── genderage.onnx
 │
 ├── data/
 │   └── attendance.db
 │
-├── models/
-│   └── ...
-│
 ├── qdrant_storage/
 │
-├── start.py
+├── backups/
+│
+├── .gitignore
+├── requirements.txt
 ├── README.md
-└── .gitignore
+└── start.py
 ```
 
-*Lưu ý: Đây là cấu trúc khái quát; một số thư mục chứa dữ liệu và model được tạo trong quá trình thiết lập hoặc vận hành. Các model và dữ liệu runtime không được quản lý trực tiếp trong Git.*
+**Note:** This is a representative project structure. Model files, employee face data, databases and runtime storage are local runtime assets. They are intentionally excluded from the Git repository.
 
-## 5. Yêu cầu hệ thống
+---
+
+## 6. Requirements
+
+### Hardware
+
+- Windows computer.
+- Webcam.
+- CPU compatible with the installed Python and ONNX Runtime packages.
+- Compatible GPU and DirectML support for GPU acceleration.
+
+### Software
 
 - Windows 10/11.
 - Python 3.12.
-- Webcam.
-- GPU tương thích DirectML nếu muốn sử dụng GPU acceleration.
-- RAM đủ để chạy model và các thành phần liên quan.
-- Các model InsightFace cần thiết.
+- Git.
+- Required Python dependencies listed in `requirements.txt`.
 
-## 6. Cài đặt
+GPU acceleration depends on the installed GPU driver, hardware compatibility and ONNX Runtime DirectML support.
 
-### Bước 1: Clone repository
+---
+
+## 7. Installation
+
+### Step 1 – Clone the repository
 
 ```bash
 git clone https://github.com/DucTrong104/FACE-detection.git
+```
+
+```bash
 cd FACE-detection
 ```
 
-### Bước 2: Tạo môi trường Python
+### Step 2 – Create a virtual environment
 
-```powershell
-py -3.12 -m venv .venv
+```bash
+python -m venv .venv
 ```
 
-Kích hoạt môi trường:
+Activate it in PowerShell:
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
+.venv\Scripts\Activate.ps1
 ```
 
-### Bước 3: Cài đặt dependencies
+### Step 3 – Install dependencies
 
-Nếu repository có file `requirements.txt`:
-
-```powershell
+```bash
 python -m pip install --upgrade pip
+```
+
+```bash
 pip install -r requirements.txt
 ```
 
-Đảm bảo các package tương thích với phiên bản Python, ONNX Runtime và DirectML đang sử dụng.
+### Step 4 – Prepare InsightFace models
 
-### Bước 4: Chuẩn bị model
+Download and install the InsightFace `buffalo_l` model package according to the project's model configuration.
 
-- Chuẩn bị các model InsightFace cần thiết.
-- Đặt model đúng vị trí được cấu hình trong source code.
-- Kiểm tra khả năng tải model và khởi tạo ONNX Runtime.
+Ensure that the required ONNX model files are available in the directory expected by the application:
 
-**Lưu ý:** Model files không được lưu trực tiếp trong repository. Người triển khai cần chuẩn bị chúng riêng.
+```text
+models/models/buffalo_l/
+```
 
-### Bước 5: Chuẩn bị camera và dữ liệu
+Required model files include:
 
-- Kết nối webcam.
-- Đảm bảo thư mục lưu trữ dữ liệu có quyền ghi.
-- Kiểm tra SQLite và Qdrant được khởi tạo đúng cách.
+- `det_10g.onnx`
+- `w600k_r50.onnx`
 
-## 7. Sử dụng
+Additional model files should also be supplied if required by the configured InsightFace model package.
 
-### 7.1. Khởi chạy hệ thống chấm công
+**Important:** The pretrained model weights are not included in this Git repository. Check the applicable model licensing terms before commercial deployment.
+
+### Step 5 – Configure the environment
+
+Prepare the environment variables required by the application.
+
+Use `.env.example` as a configuration template if provided. Never commit actual credentials or secrets.
+
+---
+
+## 8. Running the Application
+
+Run the main application:
 
 ```powershell
 python start.py
 ```
 
-Hệ thống sẽ khởi tạo các thành phần cần thiết và sử dụng camera để nhận diện khuôn mặt.
-
-### 7.2. Đăng ký nhân viên
+Alternatively, using the project's virtual environment:
 
 ```powershell
-python scripts/register_employee.py
+.\.venv\Scripts\python.exe start.py
 ```
 
-Thực hiện đăng ký theo hướng dẫn của chương trình.
+### Available commands
 
-Sau khi đăng ký, embedding của nhân viên được lưu vào Qdrant để phục vụ nhận diện.
+List registered employees:
 
-**Không cần retrain model khi thêm nhân viên mới.**
+```powershell
+python start.py --list
+```
 
-### 7.3. Mở Admin Dashboard
+Register an employee:
+
+```powershell
+python start.py --register
+```
+
+Open the administration dashboard:
 
 ```powershell
 python start.py --dashboard
 ```
 
-Dashboard hỗ trợ:
-
-- Xem thống kê chấm công.
-- Tìm kiếm nhân viên.
-- Lọc dữ liệu theo ngày.
-- Xem lịch sử CHECK_IN / CHECK_OUT.
-- Phân trang kết quả.
-- Xuất báo cáo CSV.
-
-### 7.4. Sao lưu SQLite
+Visualize the recognition pipeline:
 
 ```powershell
-python core/backup.py --backup
+python start.py --visualize
 ```
-
-### 7.5. Khôi phục SQLite
-
-```powershell
-python core/backup.py --restore backups\<backup-file>.db --confirm
-```
-
-Thay `<backup-file>.db` bằng tên file backup thực tế.
-
-Lệnh restore yêu cầu xác nhận khi ghi đè database hiện có. Database được khôi phục qua file tạm và kiểm tra tính toàn vẹn trước khi thay thế database đích.
-
-**Lưu ý:** Backup hiện tại tập trung vào SQLite. Qdrant Local Storage cần quy trình sao lưu riêng; dừng ứng dụng trước khi sao chép thư mục `qdrant_storage/`.
-
-## 8. Kiểm thử
-
-OLPAI sử dụng Python `unittest` để kiểm tra các thành phần.
-
-Chạy toàn bộ unit tests:
-
-```powershell
-python -m unittest discover -s . -p "test_*.py" -v
-```
-
-Kết quả kiểm thử tại phiên bản v1.5.0:
-
-| Test module | Số lượng |
-|---|---:|
-| test_attendance.py | 5 |
-| test_dashboard.py | 5 |
-| test_liveness.py | 4 |
-| test_stability.py | 5 |
-| test_evaluation.py | 6 |
-| **Total** | **25** |
-
-**Kết quả: 25/25 tests passed.**
-
-Lưu ý: Unit tests không thay thế kiểm thử camera, GPU và môi trường triển khai thực tế.
-
-## 9. Các phiên bản phát triển
-
-| Version | Nội dung | Trạng thái |
-|---|---|---|
-| v1.0.0 | Core System | Released |
-| v1.1.0 | Recognition Evaluation | Released |
-| v1.2.0 | Basic Anti-Spoofing Demonstration | Released |
-| v1.3.0 | Attendance Logic & Data Integrity | Released |
-| v1.4.0 | Admin Dashboard & Reports | Released |
-| v1.5.0 | Testing, Logging, Backup & Stability | Released |
-| v2.0.0 | Packaging & Deployment Preparation | Planned |
-
-### v2.0.0 – Packaging & Deployment
-
-Định hướng phát triển tiếp theo:
-
-- Đóng gói ứng dụng thành executable cho Windows.
-- Chuẩn hóa quản lý dependencies.
-- Tổ chức model và dữ liệu runtime.
-- Chuẩn hóa cấu hình hệ thống.
-- Hoàn thiện quy trình cài đặt và khởi chạy.
-- Kiểm thử trên máy Windows chưa cài Python.
-- Hoàn thiện tài liệu triển khai và vận hành.
-
-## 10. Các giới hạn hiện tại
-
-OLPAI hiện vẫn đang trong giai đoạn phát triển và hoàn thiện.
-
-1. **Recognition Threshold:** Ngưỡng similarity hiện tại chưa được hiệu chỉnh đầy đủ trên tập validation/test độc lập.
-2. **Liveness Detection:** Cơ chế hiện tại ở mức demonstration, chưa đủ cơ sở để khẳng định khả năng chống giả mạo trong môi trường production.
-3. **Camera Testing:** Chưa hoàn tất kiểm thử tải dài hạn trên nhiều loại camera và điều kiện ánh sáng.
-4. **Qdrant Backup:** Chưa tích hợp quy trình backup/restore tự động cho Qdrant Local Storage.
-5. **Deployment:** Chưa hoàn thiện đóng gói và kiểm thử triển khai trên máy Windows sạch.
-
-## 11. Định hướng phát triển
-
-Mục tiêu của OLPAI là phát triển thành hệ thống chấm công khuôn mặt có khả năng triển khai thực tế.
-
-Các hướng phát triển dài hạn:
-
-- Nâng cao độ tin cậy của face recognition.
-- Đánh giá và hiệu chỉnh threshold trên dữ liệu thực tế.
-- Nâng cấp cơ chế anti-spoofing.
-- Hoàn thiện quản lý nhân viên và dữ liệu.
-- Tăng khả năng phục hồi và sao lưu dữ liệu.
-- Đóng gói và triển khai ứng dụng độc lập trên Windows.
-
-## 12. License
-
-Kiểm tra giấy phép của các thư viện và model bên thứ ba trước khi phân phối hoặc sử dụng OLPAI trong môi trường thương mại.
 
 ---
 
-**OLPAI – Face Recognition Attendance System**
+## 9. Employee Registration
 
-Built with Python, InsightFace, ONNX Runtime, Qdrant and SQLite.
+OLPAI provides an employee registration utility.
+
+Run:
+
+```powershell
+python scripts/register_employee.py
+```
+
+The registration utility supports:
+
+- Webcam-based registration.
+- Image-folder registration.
+- Batch registration.
+- Employee listing.
+- Employee deletion.
+- Duplicate employee ID validation.
+
+Employee registration creates facial embeddings that are stored in Qdrant.
+
+Adding a new employee does not require retraining the pretrained ArcFace model.
+
+---
+
+## 10. Database Design
+
+OLPAI uses two separate data storage systems.
+
+### Qdrant – Facial Vector Database
+
+Qdrant Local stores employee-related facial embeddings and supports vector similarity search.
+
+Main responsibilities:
+
+- Store facial embeddings.
+- Retrieve similar face vectors.
+- Associate vectors with employee identifiers.
+- Support employee vector management.
+
+### SQLite – Attendance Database
+
+SQLite stores attendance records and employee attendance information.
+
+The attendance database includes fields such as:
+
+| Field | Description |
+|---|---|
+| employee_id | Employee identifier |
+| full_name | Employee full name |
+| check_in | Check-in time |
+| check_out | Check-out time |
+| work_seconds | Total working duration |
+| date | Attendance date |
+
+Timestamps are recorded using the GMT+7 time zone.
+
+### Backup and Restore
+
+The backup module provides SQLite database backup and restore operations.
+
+Database validation includes:
+
+- SQLite integrity check using `PRAGMA integrity_check`.
+- Verification that the required `attendance` table exists.
+- Validation of backup and restored database files.
+- Temporary-file restoration before replacing the original database.
+- Cleanup of temporary files when restoration fails.
+
+**Important:** Stop the application before manually copying the Qdrant Local storage directory. Qdrant Local storage should not be treated as a hot-backup target while the camera application is running.
+
+---
+
+## 11. Recognition Configuration
+
+The face recognition threshold is configured through the application settings.
+
+Current initial threshold:
+
+```python
+SIMILARITY_THRESHOLD = 0.5
+```
+
+This is a configurable starting value, not a universally validated recognition threshold.
+
+The threshold should be calibrated using representative validation data and evaluated on an independent test dataset.
+
+Recommended evaluation metrics:
+
+- False Acceptance Rate (FAR).
+- False Rejection Rate (FRR).
+- True Acceptance Rate (TAR).
+- Equal Error Rate (EER).
+- Recognition latency.
+- Processing throughput (FPS).
+
+Recognition performance depends on camera quality, lighting, face pose, enrollment quality and deployment conditions.
+
+---
+
+## 12. Performance Architecture
+
+OLPAI separates user interface processing from computationally intensive recognition tasks.
+
+### Main Thread
+
+Responsible for:
+
+- User interface operations.
+- Webcam display.
+- User interaction.
+- Priority Zone visualization.
+- Attendance intent and confirmation.
+- Attendance feedback.
+
+### Worker Thread
+
+Responsible for:
+
+- Face detection.
+- Face alignment.
+- Embedding extraction.
+- Vector similarity search.
+- Recognition processing.
+
+The worker publishes recognition results with their capture timestamps and sequence numbers. The main thread processes new results and controls the attendance session.
+
+### Multi-Face Processing
+
+Each detected face is processed independently.
+
+An error during recognition of one face is isolated and reported without interrupting the processing of other faces in the same frame.
+
+The Priority Zone Selector uses:
+
+- A centered zone covering 40% of frame width and 55% of frame height.
+- Bounding-box center inclusion.
+- Largest eligible bounding-box area as the selection priority.
+- Hysteresis and grace frames to reduce selection instability.
+
+Bounding-box area is only an approximate proximity indicator and does not represent actual physical distance.
+
+### GPU Acceleration
+
+ONNX Runtime DirectML is used for GPU inference on compatible Windows hardware.
+
+Qdrant and SQLite handle vector retrieval and attendance data operations separately from neural network inference.
+
+---
+
+## 13. Security and Privacy
+
+Facial embeddings are biometric data and must be handled with appropriate security controls.
+
+Recommended deployment practices:
+
+- Protect employee biometric data.
+- Restrict access to employee registration and deletion.
+- Protect database files and local storage.
+- Do not upload employee images or embeddings to public repositories.
+- Secure backups and recovery procedures.
+- Protect environment variables and credentials.
+- Obtain appropriate authorization and consent before biometric data collection.
+- Define data retention and deletion policies.
+- Restrict access to attendance records and administration functions.
+
+OLPAI is designed for local processing using local model files, Qdrant Local and SQLite. Network behavior should still be audited before making strict claims about zero outbound traffic.
+
+The current liveness challenge is experimental and should not be considered a complete biometric security or anti-spoofing solution.
+
+---
+
+## 14. Current Limitations
+
+The following areas require further validation or development:
+
+- Recognition threshold calibration on independent datasets.
+- Independent recognition accuracy evaluation.
+- Production-grade presentation attack detection.
+- Real-world multi-face camera testing.
+- Multi-camera concurrency testing.
+- Hardware-specific performance benchmarking.
+- Production deployment hardening.
+- Further access-control and security testing.
+
+The current Priority Zone selection uses bounding-box geometry and does not guarantee that the selected employee is physically the closest person to the camera.
+
+The attendance confirmation flow validates identity continuity and requires an explicit UI confirmation. However, a keyboard confirmation alone cannot cryptographically prove that the recognized employee personally initiated the action.
+
+The system should be tested under real operating conditions before production deployment.
+
+---
+
+## 15. Roadmap
+
+### Version 1.0.0 – Initial Release
+
+- [x] Real-time face detection with SCRFD.
+- [x] Face recognition with ArcFace.
+- [x] 512-dimensional facial embeddings.
+- [x] Qdrant Local vector storage.
+- [x] SQLite attendance database.
+- [x] Employee registration utility.
+- [x] CHECK_IN / CHECK_OUT attendance operations.
+- [x] GPU inference using DirectML.
+- [x] Worker-thread processing architecture.
+
+### Version 1.1.0 – Recognition Evaluation
+
+- [x] Recognition evaluation module.
+- [x] FAR, FRR, TAR and EER metrics.
+- [x] ROC curve and score distribution visualization.
+- [x] Evaluation independent of attendance processing.
+
+### Version 1.2.0 – Basic Anti-Spoofing Demonstration
+
+- [x] Experimental challenge-response liveness.
+- [x] Head-turn challenges.
+- [x] Face-distance challenge.
+- [x] Challenge timeout.
+
+### Version 1.3.0 – Attendance Logic and Data Integrity
+
+- [x] Improved attendance state validation.
+- [x] Duplicate attendance prevention.
+- [x] Attendance data integrity improvements.
+
+### Version 1.4.0 – Admin Dashboard and Reports
+
+- [x] Tkinter administration dashboard.
+- [x] Attendance search and filtering.
+- [x] Date-range filtering.
+- [x] Dashboard statistics.
+- [x] Paginated attendance records.
+- [x] CSV export.
+
+### Version 1.5.0 – Testing, Logging, Backup and Stability
+
+- [x] Automated stability tests.
+- [x] Rotating application logs.
+- [x] Resource monitoring.
+- [x] SQLite backup and restore validation.
+- [x] Improved worker exception handling.
+- [x] Safer camera worker shutdown.
+
+### Version 1.5.1 – Multi-Face Recognition and Intent-Based Attendance
+
+- [x] Multi-face recognition processing.
+- [x] Per-face error isolation.
+- [x] Priority Zone selection.
+- [x] Largest-face priority selection.
+- [x] Selection hysteresis and grace frames.
+- [x] Explicit CHECK_IN / CHECK_OUT intent.
+- [x] Final attendance confirmation.
+- [x] Face identity and bounding-box continuity validation.
+- [x] Recognition result freshness validation.
+- [x] Liveness validation bound to the selected employee.
+- [x] Attendance cancellation on tracking loss or identity change.
+- [x] Unit tests for multi-face and attendance session logic.
+
+### Future Development
+
+- [ ] Independent recognition benchmark and threshold calibration.
+- [ ] Production-grade anti-spoofing.
+- [ ] Real-world multi-face camera validation.
+- [ ] Multi-camera support.
+- [ ] Role-based access control.
+- [ ] Production deployment and monitoring.
+- [ ] Further security and privacy hardening.
+
+---
+
+## 16. Version
+
+**Current Version:** v1.5.1  
+**Release:** Multi-Face Recognition & Intent-Based Attendance  
+**Branch:** `feature/multiface-intent-attendance`  
+**Repository:** https://github.com/DucTrong104/FACE-detection
+
+---
+
+## 17. License
+
+The license for this repository and the licensing terms of third-party dependencies and pretrained model weights should be reviewed before redistribution or commercial deployment.
+
+Do not assume that the project's source code license automatically grants redistribution rights for pretrained InsightFace model weights.
+
+---
+
+## 18. Author
+
+**OLPAI – Face Recognition & Automated Attendance System**
+
+GitHub: https://github.com/DucTrong104
+
+---
+
+<p align="center">
+  <strong>OLPAI v1.5.1</strong>
+  <br>
+  AI-powered attendance automation.
+</p>
+
+---
+
+## Recognition Evaluation (v1.1.0)
+
+The `evaluation/` module supports independent face recognition evaluation, including:
+
+- False Acceptance Rate (FAR).
+- False Rejection Rate (FRR).
+- True Acceptance Rate (TAR).
+- Equal Error Rate (EER).
+- Score distribution visualization.
+- ROC curve analysis.
+
+The evaluation module is designed to assess recognition performance independently of the attendance workflow.
+
+See the detailed documentation at [evaluation/README.md](evaluation/README.md).
+
+---
+
+## Basic Anti-Spoofing – Liveness (v1.2.0 Experimental)
+
+The system includes an experimental **Challenge-Response** mechanism in `core/liveness.py` before allowing attendance intent:
+
+- Randomized challenge selection:
+  - Turn head LEFT.
+  - Turn head RIGHT.
+  - Move closer to the camera.
+- Challenge timeout: 8 seconds.
+- Validation based on SCRFD five-point facial landmarks and bounding-box size.
+- Liveness state is associated with the selected employee and face continuity.
+
+**Limitations:** This is a basic experimental mechanism intended for demonstration purposes. It does not replace specialized anti-spoofing systems such as 3D, infrared or passive liveness detection. Real-world testing is required before evaluating its reliability.
+
+Run liveness unit tests:
+
+```powershell
+D:\OLPAI\.venv\Scripts\python.exe -m unittest core/test_liveness.py -v
+```
+
+---
+
+## Multi-Face Recognition and Intent-Based Attendance (v1.5.1)
+
+Version 1.5.1 introduces a new attendance interaction flow designed to reduce incorrect attendance attribution when multiple people appear in the camera frame.
+
+### Priority Zone
+
+- A fixed centered rectangle covering 40% of frame width and 55% of frame height.
+- Only recognized faces whose bounding-box center falls inside the zone are eligible.
+- The largest eligible face is prioritized.
+- Hysteresis and grace frames reduce rapid switching between candidates.
+
+### Attendance Interaction
+
+1. The system detects and recognizes faces.
+2. The Priority Zone Selector selects one eligible employee.
+3. The selected employee completes the liveness challenge.
+4. The user selects CHECK_IN or CHECK_OUT.
+5. The system validates identity continuity and recognition freshness.
+6. A final confirmation is displayed.
+7. Attendance is recorded only after confirmation.
+
+Pending attendance is cancelled when the selected face disappears, tracking continuity is lost, or the recognized identity changes.
+
+### Test Results
+
+The v1.5.1 unit test suite includes tests for:
+
+- Multi-face error isolation.
+- Priority Zone geometry and selection.
+- Selection hysteresis and grace frames.
+- Explicit attendance intent.
+- CHECK_IN and CHECK_OUT validation.
+- Duplicate attendance prevention.
+- Face continuity and tracking loss.
+- Recognition result freshness.
+- Liveness identity and bounding-box validation.
+- Database error handling.
+
+**Latest reported result:** 39/39 unit tests passed.
+
+Hardware-level multi-face camera validation remains outstanding.
