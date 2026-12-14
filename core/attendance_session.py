@@ -12,6 +12,8 @@ import time
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
+from loguru import logger
+
 from core.attendance_db import AttendanceDB
 from core.pipeline import RecognitionResult
 
@@ -23,9 +25,9 @@ class SessionState(str, Enum):
 
 
 def get_priority_zone_rect(frame_w: int, frame_h: int) -> Tuple[int, int, int, int]:
-    """Trả về (x1, y1, x2, y2) của Priority Zone cố định ở giữa khung hình (40% x 55%)."""
-    zw = int(frame_w * 0.40)
-    zh = int(frame_h * 0.55)
+    """Trả về (x1, y1, x2, y2) của Priority Zone cố định ở giữa khung hình (25% x 35%)."""
+    zw = int(frame_w * 0.25)
+    zh = int(frame_h * 0.35)
     x1 = (frame_w - zw) // 2
     y1 = (frame_h - zh) // 2
     return x1, y1, x1 + zw, y1 + zh
@@ -77,31 +79,54 @@ class PriorityZoneSelector:
         frame_w: int,
         frame_h: int,
     ) -> Optional[RecognitionResult]:
+        t0 = time.perf_counter()
         zone = get_priority_zone_rect(frame_w, frame_h)
-        in_zone = [
-            r for r in results
-            if r.is_recognized and r.employee_id and _is_center_in_zone(r.detected_face.bbox, zone)
+        eligible = [
+            (r, _bbox_area(r.detected_face.bbox)) for r in results
+            if r.is_recognized and r.employee_id
         ]
 
-        if not in_zone:
+        if not eligible:
             self._candidate_id = None
             self._candidate_count = 0
             if self.selected_id is not None:
                 self._missing_count += 1
                 if self._missing_count > self.grace_frames:
                     self.selected_id = None
+            logger.debug(
+                f"PriorityZone select | eligible=0 | selected=None | dt={(time.perf_counter() - t0)*1000:.2f}ms"
+            )
             return None
 
-        largest = max(in_zone, key=lambda r: _bbox_area(r.detected_face.bbox))
+        in_zone = [(r, area) for r, area in eligible if _is_center_in_zone(r.detected_face.bbox, zone)]
+        candidates = in_zone if in_zone else eligible
+        largest, best_area = max(candidates, key=lambda item: item[1])
 
         if self.selected_id is None:
             self._missing_count = 0
             self.selected_id = largest.employee_id
+            logger.debug(
+                f"PriorityZone select | eligible={len(eligible)} | in_zone={len(in_zone)} "
+                f"| immediate_selected={largest.employee_id} | dt={(time.perf_counter() - t0)*1000:.2f}ms"
+            )
             return largest
 
-        matches = [r for r in in_zone if r.employee_id == self.selected_id]
+        matches = [(r, area) for r, area in candidates if r.employee_id == self.selected_id]
         if not matches:
-            # Áp dụng grace_frames nhất quán ngay cả khi có mặt khác trong vùng
+            # Có ứng viên hợp lệ khác (ví dụ có người vừa bước vào Priority Zone):
+            # nếu người cũ không còn trong eligible hoặc có người trong vùng ưu tiên, chọn ngay ứng viên mới
+            still_eligible = any(r.employee_id == self.selected_id for r, _ in eligible)
+            if in_zone or not still_eligible:
+                self.selected_id = largest.employee_id
+                self._missing_count = 0
+                self._candidate_id = None
+                self._candidate_count = 0
+                logger.debug(
+                    f"PriorityZone switch | new={largest.employee_id} | in_zone={len(in_zone)} "
+                    f"| dt={(time.perf_counter() - t0)*1000:.2f}ms"
+                )
+                return largest
+
             self._missing_count += 1
             if self._missing_count <= self.grace_frames:
                 return None
@@ -112,11 +137,9 @@ class PriorityZoneSelector:
             return largest
 
         self._missing_count = 0
-        current_match = max(matches, key=lambda r: _bbox_area(r.detected_face.bbox))
+        current_match, cur_area = max(matches, key=lambda item: item[1])
 
         # Hysteresis: chỉ đổi sang mặt khác nếu lớn hơn đáng kể trong nhiều frame liên tiếp
-        cur_area = _bbox_area(current_match.detected_face.bbox)
-        best_area = _bbox_area(largest.detected_face.bbox)
         if largest.employee_id != self.selected_id and best_area > cur_area * self.area_ratio:
             if self._candidate_id == largest.employee_id:
                 self._candidate_count += 1
@@ -124,6 +147,10 @@ class PriorityZoneSelector:
                 self._candidate_id = largest.employee_id
                 self._candidate_count = 1
 
+            logger.debug(
+                f"PriorityZone hysteresis | cur={self.selected_id} | cand={largest.employee_id} "
+                f"| count={self._candidate_count}/{self.switch_frames}"
+            )
             if self._candidate_count >= self.switch_frames:
                 self.selected_id = largest.employee_id
                 self._candidate_id = None
@@ -170,23 +197,38 @@ class IntentAttendanceSession:
         selected_face: Optional[RecognitionResult],
         result_timestamp: Optional[float] = None,
     ) -> None:
+        t_upd = time.perf_counter()
         self.selected_face = selected_face
         if selected_face is not None:
             self.last_result_time = result_timestamp if result_timestamp is not None else time.time()
 
         # Kiểm tra liên tục cho liveness_passed (cả employee_id lẫn bbox IoU)
         if self.liveness_passed_employee_id is not None:
+            iou_val = (
+                _bbox_iou(self.liveness_passed_bbox, selected_face.detected_face.bbox)
+                if (selected_face is not None and self.liveness_passed_bbox is not None)
+                else 0.0
+            )
             liveness_ok = (
                 selected_face is not None
                 and selected_face.employee_id == self.liveness_passed_employee_id
                 and self.liveness_passed_bbox is not None
-                and _bbox_iou(self.liveness_passed_bbox, selected_face.detected_face.bbox) >= self.min_iou
+                and iou_val >= self.min_iou
             )
             if not liveness_ok:
+                logger.debug(
+                    f"Liveness continuity FAILED | prev={self.liveness_passed_employee_id} "
+                    f"| cur={selected_face.employee_id if selected_face else None} | iou={iou_val:.3f}"
+                )
                 self.liveness_passed_employee_id = None
                 self.liveness_passed_bbox = None
             else:
                 self.liveness_passed_bbox = selected_face.detected_face.bbox
+
+        logger.debug(
+            f"update_tracking | emp={selected_face.employee_id if selected_face else None} "
+            f"| state={self.state.value} | dt={(time.perf_counter() - t_upd)*1000:.2f}ms"
+        )
 
         if self.state == SessionState.PENDING_CONFIRM:
             same_id = selected_face is not None and selected_face.employee_id == self.pending_employee_id
@@ -196,6 +238,10 @@ class IntentAttendanceSession:
                 and _bbox_iou(self.pending_bbox, selected_face.detected_face.bbox) >= self.min_iou
             )
             if not continuous_box:
+                logger.debug(
+                    f"PENDING_CONFIRM cancelled (continuity/IoU failed) | pending={self.pending_employee_id} "
+                    f"| cur={selected_face.employee_id if selected_face else None}"
+                )
                 self._clear_pending()
                 self.state = SessionState.TRACKING if selected_face is not None else SessionState.IDLE
                 self.status_message = "Đã hủy xác nhận do mất mặt hoặc đổi vị trí/danh tính"
@@ -259,6 +305,10 @@ class IntentAttendanceSession:
         emp_id = self.pending_employee_id
         full_name = self.pending_full_name or ""
 
+        logger.debug(
+            f"session.confirm() called | emp={emp_id} | action={action} | liveness_ok={self.liveness_passed_employee_id == emp_id}"
+        )
+
         # Reset trạng thái ngay để chống gửi trùng lặp
         self._clear_pending()
         self.state = SessionState.TRACKING
@@ -270,9 +320,65 @@ class IntentAttendanceSession:
                 res = db.check_out(emp_id, full_name)
             else:
                 return None
-        except Exception:
+        except Exception as exc:
+            logger.exception(f"Database operation failed in confirm() for emp={emp_id}: {exc}")
             self.status_message = "Lỗi cơ sở dữ liệu khi chấm công"
             return {"action": "error", "message": self.status_message}
 
         self.status_message = res.get("message", "")
         return res
+
+
+class AttendanceNotification:
+    """Quản lý thông báo kết quả chấm công trên màn hình trong đúng 3 giây."""
+
+    def __init__(self, duration_sec: float = 3.0):
+        self.duration_sec = duration_sec
+        self.active: bool = False
+        self.is_success: bool = False
+        self.title: str = ""
+        self.detail: str = ""
+        self.expires_at: float = 0.0
+
+    def show_result(
+        self,
+        res: Dict[str, Any],
+        full_name: str,
+        now: Optional[float] = None,
+    ) -> None:
+        cur = now if now is not None else time.time()
+        action = res.get("action")
+        if action in ("check_in", "check_out"):
+            self.is_success = True
+            self.title = "CHẤM CÔNG THÀNH CÔNG"
+            action_lbl = "CHECK IN" if action == "check_in" else "CHECK OUT"
+            time_str = res.get("check_in_vn") if action == "check_in" else res.get("check_out_vn")
+            date_str = res.get("date") or ""
+            dt_str = f"{date_str} {time_str or ''}".strip()
+            self.detail = f"{full_name} | {action_lbl} | {dt_str}"
+        else:
+            self.is_success = False
+            self.title = "CHẤM CÔNG THẤT BẠI"
+            self.detail = res.get("message") or "Không thể ghi nhận chấm công"
+
+        self.active = True
+        self.expires_at = cur + self.duration_sec
+
+    def is_active(self, now: Optional[float] = None) -> bool:
+        if not self.active:
+            return False
+        cur = now if now is not None else time.time()
+        return cur < self.expires_at
+
+    def clear_if_expired(self, now: Optional[float] = None) -> bool:
+        """Trả về True nếu thông báo vừa hết hạn và được xóa."""
+        if not self.active:
+            return False
+        cur = now if now is not None else time.time()
+        if cur >= self.expires_at:
+            self.active = False
+            self.title = ""
+            self.detail = ""
+            self.expires_at = 0.0
+            return True
+        return False

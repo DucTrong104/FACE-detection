@@ -107,10 +107,151 @@ def run_list():
     subprocess.run([sys.executable, script, "--list"])
 
 
-def run_camera():
+def run_camera(mode: str = "auto"):
     """Chạy nhận diện real-time từ camera."""
     script = os.path.join(BASE_DIR, "scripts", "test_camera.py")
-    subprocess.run([sys.executable, script])
+    cmd = [sys.executable, script]
+    if mode in ("check_in", "check_out"):
+        cmd.extend(["--mode", mode])
+    subprocess.run(cmd)
+
+
+def get_existing_employee_ids() -> set:
+    """Lấy tập mã nhân viên đã đăng ký từ Qdrant."""
+    try:
+        from core.vector_store import VectorStore
+        store = VectorStore()
+        store.initialize()
+        return {str(e.get("employee_id", "")).strip() for e in store.get_all_employees()}
+    except Exception:
+        return set()
+
+
+def validate_employee_input(employee_id: str, full_name: str, existing_ids: set) -> tuple:
+    """Kiểm tra Mã nhân viên và Họ tên hợp lệ, không trùng lặp."""
+    emp_id = (employee_id or "").strip()
+    name = (full_name or "").strip()
+    if not emp_id or not name:
+        return False, "Vui lòng nhập đầy đủ Mã nhân viên và Họ và tên."
+    if emp_id in existing_ids:
+        return False, f"Mã nhân viên '{emp_id}' đã tồn tại. Vui lòng nhập mã khác."
+    return True, ""
+
+
+def build_register_command(base_dir: str, employee_id: str, full_name: str) -> list:
+    """Tạo câu lệnh chạy register_employee.py ở chế độ camera."""
+    return [
+        sys.executable,
+        os.path.join(base_dir, "scripts", "register_employee.py"),
+        "--mode", "camera",
+        "--id", employee_id.strip(),
+        "--name", full_name.strip(),
+    ]
+
+
+def run_register_flow(cmd: list, runner=subprocess.run) -> tuple:
+    """Chạy tiến trình đăng ký và trả về (thành_công, thông_báo)."""
+    try:
+        proc = runner(cmd, check=False)
+        if proc.returncode == 0:
+            return True, "Đăng ký nhân viên hoàn tất."
+        return False, "Đăng ký nhân viên đã bị hủy hoặc không thành công."
+    except Exception as exc:
+        return False, f"Không thể khởi chạy đăng ký:\n{exc}"
+
+
+def run_main_menu():
+    """Hiển thị menu chính Tkinter với 4 chức năng chính."""
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+
+    root = tk.Tk()
+    root.title("OLPAI — Hệ thống Chấm công Khuôn mặt")
+    root.geometry("420x340")
+    root.resizable(False, False)
+
+    frame = ttk.Frame(root, padding=20)
+    frame.pack(fill=tk.BOTH, expand=True)
+
+    ttk.Label(
+        frame,
+        text="OLPAI — MENU CHÍNH",
+        font=("Segoe UI", 14, "bold"),
+    ).pack(pady=(0, 16))
+
+    def _launch(cmd_args):
+        root.withdraw()
+        try:
+            subprocess.run([sys.executable] + cmd_args, check=False)
+        except Exception as exc:
+            messagebox.showerror("Lỗi khởi chạy", f"Không thể mở chức năng:\n{exc}")
+        finally:
+            root.deiconify()
+
+    def _open_add_employee_dialog():
+        dlg = tk.Toplevel(root)
+        dlg.title("Thêm nhân viên mới")
+        dlg.geometry("380x200")
+        dlg.resizable(False, False)
+        dlg.transient(root)
+        dlg.grab_set()
+
+        box = ttk.Frame(dlg, padding=16)
+        box.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(box, text="Mã nhân viên:").grid(row=0, column=0, sticky="w", pady=6)
+        var_id = tk.StringVar()
+        ent_id = ttk.Entry(box, textvariable=var_id, width=26)
+        ent_id.grid(row=0, column=1, pady=6)
+        ent_id.focus_set()
+
+        ttk.Label(box, text="Họ và tên:").grid(row=1, column=0, sticky="w", pady=6)
+        var_name = tk.StringVar()
+        ttk.Entry(box, textvariable=var_name, width=26).grid(row=1, column=1, pady=6)
+
+        def _submit():
+            emp_id = var_id.get().strip()
+            name = var_name.get().strip()
+            existing = get_existing_employee_ids()
+            ok, msg = validate_employee_input(emp_id, name, existing)
+            if not ok:
+                messagebox.showerror("Thông tin không hợp lệ", msg, parent=dlg)
+                return
+
+            dlg.destroy()
+            root.withdraw()
+            try:
+                cmd = build_register_command(BASE_DIR, emp_id, name)
+                success, status_msg = run_register_flow(cmd)
+            finally:
+                root.deiconify()
+
+            if success:
+                messagebox.showinfo("Thành công", status_msg, parent=root)
+            else:
+                messagebox.showwarning("Thông báo", status_msg, parent=root)
+
+        btn_row = ttk.Frame(box)
+        btn_row.grid(row=2, column=0, columnspan=2, pady=(16, 0))
+        ttk.Button(btn_row, text="Xác nhận", command=_submit).pack(side=tk.LEFT, padx=8)
+        ttk.Button(btn_row, text="Hủy", command=dlg.destroy).pack(side=tk.LEFT, padx=8)
+
+    buttons = [
+        ("1. Thêm nhân viên", _open_add_employee_dialog),
+        ("2. Xem danh sách nhân viên", lambda: _launch([os.path.join(BASE_DIR, "scripts", "register_employee.py"), "--list"])),
+        ("3. Check In", lambda: _launch([os.path.join(BASE_DIR, "scripts", "test_camera.py"), "--mode", "check_in"])),
+        ("4. Check Out", lambda: _launch([os.path.join(BASE_DIR, "scripts", "test_camera.py"), "--mode", "check_out"])),
+    ]
+
+    for label, action in buttons:
+        ttk.Button(
+            frame,
+            text=label,
+            command=action,
+        ).pack(fill=tk.X, pady=5, ipady=6)
+
+    ttk.Button(frame, text="Thoát", command=root.destroy).pack(fill=tk.X, pady=(14, 0), ipady=5)
+    root.mainloop()
 
 
 def run_visualize():
@@ -169,10 +310,7 @@ def main():
         print()
         run_visualize()
     else:
-        print("Khởi động nhận diện real-time...")
-        print("Dùng --visualize để xem pipeline vector chi tiết")
-        print()
-        run_camera()
+        run_main_menu()
 
 
 if __name__ == "__main__":

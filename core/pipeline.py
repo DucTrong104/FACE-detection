@@ -312,6 +312,7 @@ class FaceRecognitionPipeline:
         full_name: str,
         images: List[np.ndarray],
         min_samples: int = 1,
+        embeddings: Optional[List[np.ndarray]] = None,
     ) -> Tuple[bool, str]:
         """
         Đăng ký nhân viên mới vào hệ thống.
@@ -329,51 +330,61 @@ class FaceRecognitionPipeline:
         if not self._initialized:
             self.initialize()
 
-        if not images:
-            return False, "Không có ảnh nào được cung cấp"
+        if embeddings is not None:
+            valid_embeddings = [e for e in embeddings if e is not None]
+            failed_images = 0
+        else:
+            if not images:
+                return False, "Không có ảnh nào được cung cấp"
 
-        embeddings = []
-        failed_images = 0
+            valid_embeddings = []
+            failed_images = 0
 
-        for i, img in enumerate(images):
-            # Phát hiện khuôn mặt
-            face = self.detector.detect_largest(img)
-            if face is None:
-                logger.warning(f"Ảnh {i+1}: Không phát hiện khuôn mặt")
-                failed_images += 1
-                continue
+            for i, img in enumerate(images):
+                # Phát hiện khuôn mặt
+                face = self.detector.detect_largest(img)
+                if face is None:
+                    logger.warning(f"Ảnh {i+1}: Không phát hiện khuôn mặt")
+                    failed_images += 1
+                    continue
 
-            if face.score < self.MIN_FACE_SCORE:
-                logger.warning(
-                    f"Ảnh {i+1}: Khuôn mặt chất lượng thấp "
-                    f"(score={face.score:.2f} < {self.MIN_FACE_SCORE})"
-                )
-                failed_images += 1
-                continue
+                if face.score < self.MIN_FACE_SCORE:
+                    logger.warning(
+                        f"Ảnh {i+1}: Khuôn mặt chất lượng thấp "
+                        f"(score={face.score:.2f} < {self.MIN_FACE_SCORE})"
+                    )
+                    failed_images += 1
+                    continue
 
-            # Trích xuất embedding
-            fe = self.recognizer.extract_embedding(img, face)
-            if fe is None:
-                failed_images += 1
-                continue
+                # Trích xuất embedding
+                fe = self.recognizer.extract_embedding(img, face)
+                if fe is None:
+                    failed_images += 1
+                    continue
 
-            embeddings.append(fe.embedding)
-            logger.debug(f"Ảnh {i+1}: Trích xuất embedding thành công")
+                valid_embeddings.append(fe.embedding)
+                logger.debug(f"Ảnh {i+1}: Trích xuất embedding thành công")
 
-        if len(embeddings) < min_samples:
+        if len(valid_embeddings) < min_samples:
+            total_in = len(embeddings) if embeddings is not None else len(images)
             msg = (
-                f"Chỉ trích xuất được {len(embeddings)}/{len(images)} embedding "
-                f"(cần tối thiểu {min_samples}). "
-                f"Kiểm tra lại chất lượng ảnh."
+                f"Chỉ trích xuất được {len(valid_embeddings)}/{total_in} embedding "
+                f"(cần đủ {min_samples}). "
+                f"Hủy đăng ký, vui lòng thực hiện lại từ đầu."
             )
             return False, msg
 
-        # Lưu vào Qdrant
-        point_ids = self.store.add_multiple_embeddings(
-            employee_id=employee_id,
-            full_name=full_name,
-            embeddings=embeddings,
-        )
+        # Lưu vào Qdrant (all-or-nothing: rollback nếu ghi dở dang)
+        try:
+            point_ids = self.store.add_multiple_embeddings(
+                employee_id=employee_id,
+                full_name=full_name,
+                embeddings=valid_embeddings,
+            )
+        except Exception as exc:
+            msg = f"Lỗi lưu dữ liệu vào Qdrant ({exc}). Đã hủy đăng ký, vui lòng thử lại từ đầu."
+            logger.error(msg)
+            return False, msg
 
         msg = (
             f"Đăng ký thành công nhân viên {full_name} ({employee_id}): "

@@ -21,6 +21,7 @@ if str(BASE_DIR) not in sys.path:
 
 from core.attendance_db import TZ_VN, AttendanceDB
 from core.attendance_session import (
+    AttendanceNotification,
     IntentAttendanceSession,
     PriorityZoneSelector,
     SessionState,
@@ -77,11 +78,25 @@ class TestMultiFaceIsolation(unittest.TestCase):
 class TestPriorityZone(unittest.TestCase):
     def test_zone_geometry_and_empty_zone(self):
         x1, y1, x2, y2 = get_priority_zone_rect(1000, 1000)
-        self.assertEqual((x1, y1, x2, y2), (300, 225, 700, 775))
+        self.assertEqual((x1, y1, x2, y2), (375, 325, 625, 675))
 
         sel = PriorityZoneSelector()
-        outside = _make_face(10, 10, 100, 100, "EMP01", "Outside")
-        self.assertIsNone(sel.select([outside], 1000, 1000))
+        # Không có khuôn mặt nào -> None
+        self.assertIsNone(sel.select([], 1000, 1000))
+
+        # 1 khuôn mặt ngoài vùng vẫn được chọn
+        outside_small = _make_face(10, 10, 100, 100, "EMP01", "OutsideSmall")
+        self.assertEqual(sel.select([outside_small], 1000, 1000).employee_id, "EMP01")
+
+        # Nhiều khuôn mặt đều ngoài vùng -> chọn mặt lớn nhất
+        sel.reset()
+        outside_large = _make_face(10, 10, 250, 250, "EMP02", "OutsideLarge")
+        self.assertEqual(sel.select([outside_small, outside_large], 1000, 1000).employee_id, "EMP02")
+
+        # Có 1 mặt trong vùng (dù nhỏ hơn mặt ngoài vùng) -> ưu tiên mặt trong vùng
+        sel.reset()
+        inside = _make_face(450, 450, 520, 520, "EMP03", "Inside")
+        self.assertEqual(sel.select([outside_large, inside], 1000, 1000).employee_id, "EMP03")
 
     def test_largest_face_priority_and_hysteresis(self):
         sel = PriorityZoneSelector(grace_frames=2, switch_frames=3, area_ratio=1.25)
@@ -105,15 +120,52 @@ class TestPriorityZone(unittest.TestCase):
         f_b = _make_face(400, 400, 500, 500, "EMP02", "User B")
 
         self.assertEqual(sel.select([f_a, f_b], 1000, 1000).employee_id, "EMP01")
-        # EMP01 tạm mất 2 frame -> vẫn giữ grace_frames, chưa chuyển sang EMP02
-        self.assertIsNone(sel.select([f_b], 1000, 1000))
-        self.assertIsNone(sel.select([f_b], 1000, 1000))
-        # EMP01 quay lại ở frame thứ 3 -> tiếp tục chọn EMP01
-        self.assertEqual(sel.select([f_a, f_b], 1000, 1000).employee_id, "EMP01")
-        # Mất quá grace_frames (3 frame) -> mới chuyển sang EMP02
-        self.assertIsNone(sel.select([f_b], 1000, 1000))
-        self.assertIsNone(sel.select([f_b], 1000, 1000))
+        # EMP01 không còn trong danh sách nhưng EMP02 đang ở trong vùng -> chuyển ngay sang EMP02 không bị trễ
         self.assertEqual(sel.select([f_b], 1000, 1000).employee_id, "EMP02")
+        # Khi không có mặt nào trong khung hình -> giữ grace_frames rồi mới reset
+        self.assertIsNone(sel.select([], 1000, 1000))
+        self.assertEqual(sel.selected_id, "EMP02")
+        self.assertIsNone(sel.select([], 1000, 1000))
+        self.assertIsNone(sel.select([], 1000, 1000))
+        self.assertIsNone(sel.selected_id)
+
+    def test_immediate_selection_outside_zone_and_zone_entry_priority(self):
+        sel = PriorityZoneSelector()
+        outside = _make_face(10, 10, 150, 150, "EMP01", "Outside")
+        inside = _make_face(450, 450, 530, 530, "EMP02", "Inside")
+
+        # 1 mặt ngoài vùng -> chọn ngay lập tức ở frame đầu tiên
+        self.assertEqual(sel.select([outside], 1000, 1000).employee_id, "EMP01")
+        # Có mặt vào trong vùng -> ưu tiên chuyển ngay sang mặt trong vùng
+        self.assertEqual(sel.select([outside, inside], 1000, 1000).employee_id, "EMP02")
+
+    def test_scenario_a_outside_vs_scenario_b_inside_latency_equivalence(self):
+        # So sánh độ trễ chọn mặt & cập nhật session giữa Scenario A (ngoài vùng) và Scenario B (trong vùng)
+        face_out = _make_face(20, 20, 170, 170, "EMP01", "Outside")
+        face_in = _make_face(425, 425, 575, 575, "EMP01", "Inside")
+        now_ts = time.time()
+
+        t_a0 = time.perf_counter()
+        sel_a = PriorityZoneSelector()
+        sess_a = IntentAttendanceSession(require_liveness=True)
+        chosen_a = sel_a.select([face_out], 1000, 1000)
+        sess_a.update_tracking(chosen_a, result_timestamp=now_ts)
+        dt_a_ms = (time.perf_counter() - t_a0) * 1000
+
+        t_b0 = time.perf_counter()
+        sel_b = PriorityZoneSelector()
+        sess_b = IntentAttendanceSession(require_liveness=True)
+        chosen_b = sel_b.select([face_in], 1000, 1000)
+        sess_b.update_tracking(chosen_b, result_timestamp=now_ts)
+        dt_b_ms = (time.perf_counter() - t_b0) * 1000
+
+        self.assertEqual(chosen_a.employee_id, "EMP01")
+        self.assertEqual(chosen_b.employee_id, "EMP01")
+        self.assertEqual(sess_a.state, SessionState.TRACKING)
+        self.assertEqual(sess_b.state, SessionState.TRACKING)
+        # Cả hai đều chọn ngay ở frame đầu tiên (< 5ms)
+        self.assertLess(dt_a_ms, 5.0)
+        self.assertLess(dt_b_ms, 5.0)
 
 
 class TestIntentAttendanceSession(unittest.TestCase):
@@ -309,6 +361,95 @@ class TestIntentAttendanceSession(unittest.TestCase):
         self.assertTrue(session.request_intent("check_in"))
         res_ok = session.confirm(self.db, now=now_ts + 0.1)
         self.assertEqual(res_ok["action"], "check_in")
+
+    def test_explicit_mode_checkin_checkout_flow(self):
+        t_in = datetime(2026, 12, 15, 8, 0, 0, tzinfo=TZ_VN)
+        t_out = t_in + timedelta(hours=8)
+        face = _make_face(400, 400, 550, 550, "EMP01", "User A")
+        now_ts = time.time()
+
+        # 1. Mode check_in: liveness passed -> auto request_intent -> confirm -> DB
+        session_in = IntentAttendanceSession(require_liveness=True)
+        session_in.update_tracking(face, result_timestamp=now_ts)
+        session_in.set_liveness_passed("EMP01", face.detected_face.bbox)
+        self.assertTrue(session_in.request_intent("check_in"))
+        self.assertEqual(session_in.state, SessionState.PENDING_CONFIRM)
+        with patch("core.attendance_db._now_utc", return_value=t_in.astimezone()):
+            res_in = session_in.confirm(self.db, now=now_ts + 0.1)
+        self.assertEqual(res_in["action"], "check_in")
+
+        # 2. Cancel không ghi DB
+        session_in.request_intent("check_out")
+        session_in.cancel()
+        self.assertEqual(session_in.state, SessionState.TRACKING)
+
+        # 3. Mode check_out: liveness passed -> auto request_intent -> confirm -> DB
+        session_out = IntentAttendanceSession(require_liveness=True)
+        session_out.update_tracking(face, result_timestamp=now_ts)
+        session_out.set_liveness_passed("EMP01", face.detected_face.bbox)
+        self.assertTrue(session_out.request_intent("check_out"))
+        with patch("core.attendance_db._now_utc", return_value=t_out.astimezone()):
+            res_out = session_out.confirm(self.db, now=now_ts + 0.1)
+        self.assertEqual(res_out["action"], "check_out")
+
+        # Xác nhận dữ liệu thực tế đã lưu trong SQLite
+        rows = self.db.query_records(start_date="2026-12-15", end_date="2026-12-15")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["employee_id"], "EMP01")
+        self.assertEqual(rows[0]["check_in_vn"], "08:00:00")
+        self.assertEqual(rows[0]["check_out_vn"], "16:00:00")
+
+    def test_attendance_notifications_3s_and_next_employee(self):
+        t_in = datetime(2026, 12, 15, 8, 0, 0, tzinfo=TZ_VN)
+        t_out = t_in + timedelta(hours=8)
+        face_1 = _make_face(400, 400, 550, 550, "EMP01", "Lê Đức Trọng")
+        face_2 = _make_face(400, 400, 550, 550, "EMP02", "Nguyễn Thị Hoa")
+        notif = AttendanceNotification(duration_sec=3.0)
+
+        # 1. CHECK_IN thành công -> hiện đủ thông tin trong đúng 3 giây
+        now_ts = time.time()
+        session = IntentAttendanceSession(require_liveness=True)
+        session.update_tracking(face_1, result_timestamp=now_ts)
+        session.set_liveness_passed("EMP01", face_1.detected_face.bbox)
+        session.request_intent("check_in")
+        with patch("core.attendance_db._now_utc", return_value=t_in.astimezone()):
+            res_in = session.confirm(self.db, now=now_ts + 0.1)
+
+        notif.show_result(res_in, "Lê Đức Trọng", now=100.0)
+        self.assertTrue(notif.is_active(102.9))
+        self.assertTrue(notif.is_success)
+        self.assertEqual(notif.title, "CHẤM CÔNG THÀNH CÔNG")
+        self.assertIn("Lê Đức Trọng", notif.detail)
+        self.assertIn("CHECK IN", notif.detail)
+        self.assertIn("2026-12-15 08:00:00", notif.detail)
+
+        # Sau 3 giây -> tự xóa thông báo
+        self.assertTrue(notif.clear_if_expired(103.0))
+        self.assertFalse(notif.is_active(103.0))
+
+        # 2. Tiếp tục nhân viên tiếp theo (CHECK_IN) & CHECK_OUT cho EMP01
+        session.update_tracking(face_2, result_timestamp=now_ts)
+        session.set_liveness_passed("EMP02", face_2.detected_face.bbox)
+        session.request_intent("check_in")
+        with patch("core.attendance_db._now_utc", return_value=t_in.astimezone()):
+            res_2 = session.confirm(self.db, now=now_ts + 0.1)
+        self.assertEqual(res_2["action"], "check_in")
+
+        session.update_tracking(face_1, result_timestamp=now_ts)
+        session.set_liveness_passed("EMP01", face_1.detected_face.bbox)
+        session.request_intent("check_out")
+        with patch("core.attendance_db._now_utc", return_value=t_out.astimezone()):
+            res_out = session.confirm(self.db, now=now_ts + 0.1)
+        notif.show_result(res_out, "Lê Đức Trọng", now=200.0)
+        self.assertTrue(notif.is_success)
+        self.assertIn("CHECK OUT", notif.detail)
+        self.assertIn("2026-12-15 16:00:00", notif.detail)
+
+        # 3. Thất bại -> không bao giờ hiển thị CHẤM CÔNG THÀNH CÔNG
+        notif.show_result({"action": "rejected", "message": "Đã check-in hôm nay"}, "Lê Đức Trọng", now=300.0)
+        self.assertFalse(notif.is_success)
+        self.assertEqual(notif.title, "CHẤM CÔNG THẤT BẠI")
+        self.assertIn("Đã check-in hôm nay", notif.detail)
 
 
 if __name__ == "__main__":

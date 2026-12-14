@@ -118,6 +118,7 @@ def register_from_camera(
         save_dir.mkdir(parents=True, exist_ok=True)
 
     captured_images = []
+    captured_embeddings = []
     font = cv2.FONT_HERSHEY_SIMPLEX
 
     logger.info(
@@ -184,8 +185,15 @@ def register_from_camera(
                 logger.warning(f"Chất lượng thấp (score={face.score:.2f}), hãy thử lại")
                 continue
 
-            # Lưu frame
+            # Trích xuất embedding ngay khi chụp — nếu lỗi thì không tính ảnh này
+            fe = pipeline.recognizer.extract_embedding(frame, face)
+            if fe is None:
+                logger.warning("Không trích xuất được embedding từ ảnh này, vui lòng chụp lại")
+                continue
+
+            # Lưu frame và embedding hợp lệ đã trích xuất
             captured_images.append(frame.copy())
+            captured_embeddings.append(fe.embedding)
             idx = len(captured_images)
 
             # Lưu ảnh ra file nếu cần
@@ -212,16 +220,21 @@ def register_from_camera(
     cap.release()
     cv2.destroyAllWindows()
 
-    if len(captured_images) < 1:
-        logger.error("Không chụp được ảnh nào, hủy đăng ký")
+    if len(captured_embeddings) < num_samples:
+        logger.error(
+            f"Chỉ thu thập được {len(captured_embeddings)}/{num_samples} ảnh hợp lệ. "
+            "Hủy đăng ký, vui lòng bắt đầu lại từ đầu."
+        )
         sys.exit(1)
 
-    # Đăng ký với ảnh đã chụp
-    logger.info(f"Đang đăng ký {len(captured_images)} mẫu ảnh...")
+    # Đăng ký all-or-nothing dùng đúng các embedding đã trích xuất khi chụp (không trích xuất lại)
+    logger.info(f"Đang đăng ký {len(captured_embeddings)}/{num_samples} mẫu embedding...")
     success, message = pipeline.register_employee(
         employee_id=employee_id,
         full_name=full_name,
         images=captured_images,
+        min_samples=num_samples,
+        embeddings=captured_embeddings,
     )
 
     if success:
