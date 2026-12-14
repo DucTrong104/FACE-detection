@@ -21,9 +21,10 @@ Quy tắc:
   - Chống spam: không ghi nhận nếu < MIN_INTERVAL_SEC giây kể từ lần trước.
 """
 
+import csv
 import sqlite3
 import os
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 from loguru import logger
@@ -291,7 +292,7 @@ class AttendanceDB:
         return self._query_date(_today_vn())
 
     def _query_date(self, date_str: str) -> List[Dict]:
-        with self._conn() as conn:
+        with closing(self._conn()) as conn:
             rows = conn.execute(
                 "SELECT * FROM attendance WHERE date=? ORDER BY check_in",
                 (date_str,)
@@ -300,7 +301,7 @@ class AttendanceDB:
 
     def get_by_employee(self, employee_id: str, limit: int = 30) -> List[Dict]:
         """Lịch sử chấm công của một nhân viên."""
-        with self._conn() as conn:
+        with closing(self._conn()) as conn:
             rows = conn.execute(
                 "SELECT * FROM attendance WHERE employee_id=? "
                 "ORDER BY date DESC, check_in DESC LIMIT ?",
@@ -308,9 +309,117 @@ class AttendanceDB:
             ).fetchall()
         return [self._row_to_dict(r) for r in rows]
 
+    def _build_filter_sql(
+        self,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> tuple:
+        clauses = []
+        params: List[Any] = []
+        if start_date:
+            clauses.append("date >= ?")
+            params.append(start_date.strip())
+        if end_date:
+            clauses.append("date <= ?")
+            params.append(end_date.strip())
+        if search and search.strip():
+            kw = f"%{search.strip().lower()}%"
+            clauses.append("(LOWER(employee_id) LIKE ? OR LOWER(full_name) LIKE ?)")
+            params.extend([kw, kw])
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where_sql, params
+
+    def count_records(
+        self,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> int:
+        """Đếm tổng số bản ghi khớp bộ lọc."""
+        where_sql, params = self._build_filter_sql(start_date, end_date, search)
+        sql = f"SELECT COUNT(*) FROM attendance {where_sql}"
+        try:
+            with closing(self._conn()) as conn:
+                row = conn.execute(sql, params).fetchone()
+            return int(row[0]) if row else 0
+        except sqlite3.Error as exc:
+            logger.error(f"Lỗi đếm bản ghi chấm công: {exc}")
+            return 0
+
+    def query_records(
+        self,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        search: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> List[Dict]:
+        """Truy vấn bản ghi chấm công theo khoảng ngày, từ khóa và phân trang."""
+        where_sql, params = self._build_filter_sql(start_date, end_date, search)
+        sql = f"SELECT * FROM attendance {where_sql} ORDER BY date DESC, check_in DESC"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([int(limit), max(0, int(offset))])
+
+        try:
+            with closing(self._conn()) as conn:
+                rows = conn.execute(sql, params).fetchall()
+            return [self._row_to_dict(r) for r in rows]
+        except sqlite3.Error as exc:
+            logger.error(f"Lỗi truy vấn chấm công: {exc}")
+            return []
+
+    def get_dashboard_stats(self, target_date: Optional[str] = None) -> Dict[str, Any]:
+        """Thống kê số lượng check-in, chưa check-out, đã check-out cho một ngày."""
+        day = target_date or _today_vn()
+        records = self._query_date(day)
+        checked_in = len(records)
+        not_checked_out = sum(1 for r in records if not r.get("check_out_vn"))
+        checked_out = checked_in - not_checked_out
+        return {
+            "date": day,
+            "checked_in": checked_in,
+            "not_checked_out": not_checked_out,
+            "checked_out": checked_out,
+        }
+
+    def export_csv(self, records: List[Dict], output_path: str) -> bool:
+        """Xuất danh sách bản ghi chấm công ra file CSV (UTF-8 BOM cho Excel tiếng Việt)."""
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+            fieldnames = [
+                "date",
+                "employee_id",
+                "full_name",
+                "check_in_vn",
+                "check_out_vn",
+                "work_duration",
+                "work_seconds",
+                "note",
+            ]
+            with open(output_path, mode="w", newline="", encoding="utf-8-sig") as f:
+                writer = csv.DictWriter(f, fieldnames=fieldnames)
+                writer.writeheader()
+                for r in records:
+                    writer.writerow({
+                        "date": r.get("date") or "",
+                        "employee_id": r.get("employee_id") or "",
+                        "full_name": r.get("full_name") or "",
+                        "check_in_vn": r.get("check_in_vn") or "",
+                        "check_out_vn": r.get("check_out_vn") or "Chưa ra",
+                        "work_duration": r.get("work_duration") if r.get("check_out_vn") else "",
+                        "work_seconds": r.get("work_seconds") or 0,
+                        "note": r.get("note") or "",
+                    })
+            return True
+        except OSError as exc:
+            logger.error(f"Lỗi xuất CSV ({output_path}): {exc}")
+            return False
+
     def get_today_record(self, employee_id: str) -> Optional[Dict]:
         """Bản ghi hôm nay của một nhân viên."""
-        with self._conn() as conn:
+        with closing(self._conn()) as conn:
             row = conn.execute(
                 "SELECT * FROM attendance WHERE employee_id=? AND date=?",
                 (employee_id, _today_vn())
