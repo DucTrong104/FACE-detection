@@ -241,9 +241,17 @@ class VectorStore:
             Danh sách point_id đã lưu.
         """
         point_ids = []
-        for i, emb in enumerate(embeddings):
-            pid = self.add_embedding(employee_id, full_name, emb, sample_index=i)
-            point_ids.append(pid)
+        try:
+            for i, emb in enumerate(embeddings):
+                pid = self.add_embedding(employee_id, full_name, emb, sample_index=i)
+                point_ids.append(pid)
+        except Exception:
+            for pid in point_ids:
+                try:
+                    self.delete_point(pid)
+                except Exception:
+                    pass
+            raise
 
         logger.info(
             f"Đã lưu {len(point_ids)} mẫu cho nhân viên {employee_id} ({full_name})"

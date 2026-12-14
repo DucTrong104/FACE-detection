@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.5.1-blue.svg" alt="Version">
+  <img src="https://img.shields.io/badge/version-1.5.3-blue.svg" alt="Version">
   <img src="https://img.shields.io/badge/Python-3.12-blue.svg" alt="Python">
   <img src="https://img.shields.io/badge/ONNX_Runtime-DirectML-green.svg" alt="ONNX Runtime">
   <img src="https://img.shields.io/badge/Platform-Windows-lightgrey.svg" alt="Platform">

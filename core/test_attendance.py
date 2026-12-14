@@ -52,6 +52,7 @@ class TestAttendanceDB(unittest.TestCase):
 
         self.assertEqual(r1["action"], "check_in")
         self.assertEqual(r2["action"], "rejected")
+        self.assertEqual(r2["message"], "Bạn chưa checkout phiên làm việc trước")
 
     def test_prevent_check_out_without_check_in(self):
         t_out = datetime(2026, 12, 14, 17, 0, 0, tzinfo=TZ_VN)
@@ -59,6 +60,7 @@ class TestAttendanceDB(unittest.TestCase):
             r = self.db.check_out("EMP999", "Unknown User")
 
         self.assertEqual(r["action"], "rejected")
+        self.assertEqual(r["message"], "Bạn chưa checkin phiên làm việc")
 
     def test_repeated_recognition_ignored_within_interval(self):
         t1 = datetime(2026, 12, 14, 8, 0, 0, tzinfo=TZ_VN)
@@ -70,7 +72,7 @@ class TestAttendanceDB(unittest.TestCase):
             r2 = self.db.record("EMP002", "Tran Thi B")
 
         self.assertEqual(r1["action"], "check_in")
-        self.assertEqual(r2["action"], "ignored")
+        self.assertEqual(r2["action"], "rejected")
 
     def test_database_transaction_error_handled_safely(self):
         with patch.object(self.db, "_transaction", side_effect=sqlite3.OperationalError("database is locked")):

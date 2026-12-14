@@ -46,6 +46,7 @@ from core.attendance_db import AttendanceDB
 from core.font_utils import put_text_vi, put_text_box_vi, measure_text
 from core.liveness import LivenessChallenge
 from core.attendance_session import (
+    AttendanceNotification,
     IntentAttendanceSession,
     PriorityZoneSelector,
     SessionState,
@@ -396,7 +397,7 @@ def draw_attendance_overlay(frame: np.ndarray) -> np.ndarray:
 # Chế độ 1: Camera real-time
 # ------------------------------------------------------------------
 
-def run_camera(pipeline: FaceRecognitionPipeline) -> None:
+def run_camera(pipeline: FaceRecognitionPipeline, attendance_mode: str = "auto") -> None:
     """Chạy nhận diện real-time từ camera."""
 
     db = AttendanceDB()   # ← khởi tạo database chấm công
@@ -413,7 +414,10 @@ def run_camera(pipeline: FaceRecognitionPipeline) -> None:
         logger.error(f"Không mở được camera: {config.CAMERA_SOURCE}")
         sys.exit(1)
 
-    logger.info("Camera sẵn sàng | Q/ESC: thoát | S: screenshot | A: aligned | I: chi tiết | R: reset | T: chấm công hôm nay")
+    logger.info(
+        f"Camera sẵn sàng | mode={attendance_mode} | "
+        "Q: thoát | 1/I: Check-in | 2/O: Check-out | Y/Enter: Xác nhận | N/ESC: Hủy"
+    )
 
     stats = RecognitionStats(window_size=200)
     show_aligned = False
@@ -477,10 +481,12 @@ def run_camera(pipeline: FaceRecognitionPipeline) -> None:
     selector = PriorityZoneSelector()
     session = IntentAttendanceSession(require_liveness=True)
     liveness = LivenessChallenge(timeout_sec=8.0)
+    notification = AttendanceNotification(duration_sec=3.0)
     last_processed_seq = 0
     selected_face = None
     liveness_passed = False
     liveness_prompt = None
+    countdown_start: float | None = None
 
     try:
         while True:
@@ -503,10 +509,21 @@ def run_camera(pipeline: FaceRecognitionPipeline) -> None:
                 frame_result_ts = shared_state["latest_result_ts"]
                 frame_result_seq = shared_state["latest_result_seq"]
 
-            # --- Vẽ kết quả lên ảnh gốc ---
+            # --- Vẽ Priority Zone bán trong suốt (chỉ blend vùng ROI để tối ưu tốc độ) ---
+            h_img, w_img = frame.shape[:2]
+            zx1, zy1, zx2, zy2 = get_priority_zone_rect(w_img, h_img)
+            base_frame = frame.copy()
+            roi = base_frame[zy1:zy2, zx1:zx2]
+            if roi.size > 0:
+                green_fill = roi.copy()
+                green_fill[:] = (144, 238, 144)
+                cv2.addWeighted(green_fill, 0.22, roi, 0.78, 0, roi)
+            cv2.rectangle(base_frame, (zx1, zy1), (zx2, zy2), (0, 160, 0), 2)
+
+            # --- Vẽ kết quả lên ảnh đã có Priority Zone ---
             if frame_result is not None:
                 display = pipeline.draw_results(
-                    frame, frame_result,
+                    base_frame, frame_result,
                     show_similarity=show_detail,
                     show_fps=False,
                 )
@@ -514,24 +531,47 @@ def run_camera(pipeline: FaceRecognitionPipeline) -> None:
                 if show_aligned:
                     draw_aligned_faces(display, frame_result)
             else:
-                display = frame.copy()
+                display = base_frame
 
-            # --- Vẽ Priority Zone & chọn khuôn mặt ưu tiên ---
-            h_img, w_img = display.shape[:2]
-            zx1, zy1, zx2, zy2 = get_priority_zone_rect(w_img, h_img)
-            cv2.rectangle(display, (zx1, zy1), (zx2, zy2), (255, 200, 0), 2)
+            # --- Kiểm tra hết hạn thông báo 3 giây → reset phiên cho người tiếp theo ---
+            if notification.clear_if_expired():
+                liveness.reset()
+                session.set_liveness_passed(None)
+                session.cancel()
+                selector.reset()
+                liveness_passed = False
+                liveness_prompt = None
+                selected_face = None
+                countdown_start = None
 
-            # --- Chỉ cập nhật selection, tracking & liveness khi có kết quả AI mới ---
-            if frame_result_seq != last_processed_seq:
+            # --- Chỉ cập nhật selection, tracking & liveness khi có kết quả AI mới và không đang hiện thông báo ---
+            if frame_result_seq != last_processed_seq and not notification.is_active():
                 last_processed_seq = frame_result_seq
+                all_results = frame_result.results if frame_result else []
+                recognized_ids = [r.employee_id for r in all_results if r.is_recognized and r.employee_id]
+                if all_results:
+                    logger.debug(
+                        f"AI seq={frame_result_seq} | detected={len(all_results)} | recognized={recognized_ids}"
+                    )
+
+                t_sel_start = time.perf_counter()
                 selected_face = selector.select(
-                    frame_result.results if frame_result else [],
+                    all_results,
                     w_img,
                     h_img,
                 )
+                sel_ms = (time.perf_counter() - t_sel_start) * 1000
+                det_ms = frame_result.frame_time_ms if frame_result else 0.0
                 session.update_tracking(selected_face, result_timestamp=frame_result_ts)
+                logger.debug(
+                    f"AI seq={frame_result_seq} | det_ms={det_ms:.1f} | select_ms={sel_ms:.2f} "
+                    f"| priority_selected={selected_face.employee_id if selected_face else None} "
+                    f"| state={session.state.value}"
+                )
 
                 if selected_face is None:
+                    if liveness.employee_id is not None:
+                        logger.debug(f"Liveness reset | reason=no_selected_face | prev_emp={liveness.employee_id}")
                     liveness.reset()
                     liveness_passed = False
                     liveness_prompt = None
@@ -540,33 +580,115 @@ def run_camera(pipeline: FaceRecognitionPipeline) -> None:
                         liveness.employee_id != selected_face.employee_id
                         or (liveness.passed and session.liveness_passed_employee_id != selected_face.employee_id)
                     ):
+                        logger.debug(
+                            f"Liveness reset | reason=emp_switch_or_continuity_lost "
+                            f"| prev_emp={liveness.employee_id} | cur_emp={selected_face.employee_id}"
+                        )
                         liveness.reset()
                         liveness_passed = False
                         liveness_prompt = None
 
+                    prev_challenge = liveness.challenge
+                    prev_passed = liveness.passed
+                    t_liv = time.perf_counter()
                     liveness_state = liveness.update(
                         selected_face.employee_id,
                         selected_face.detected_face.landmarks,
                         selected_face.detected_face.bbox,
                         h_img,
                     )
+                    liv_ms = (time.perf_counter() - t_liv) * 1000
                     if liveness_state is not None:
+                        logger.debug(
+                            f"Liveness update | emp={selected_face.employee_id} "
+                            f"| passed={liveness_state.passed} | dt={liv_ms:.2f}ms"
+                        )
+                        if prev_challenge is None:
+                            logger.debug(
+                                f"Liveness started | emp={selected_face.employee_id} | challenge={liveness_state.challenge.value}"
+                            )
+                        if liveness_state.timed_out:
+                            logger.debug(f"Liveness failed (timeout) | emp={selected_face.employee_id}")
+                        elif liveness_state.passed and not prev_passed:
+                            logger.debug(
+                                f"Liveness passed | emp={selected_face.employee_id} | challenge={liveness_state.challenge.value}"
+                            )
                         liveness_passed = liveness_state.passed
                         session.set_liveness_passed(
                             selected_face.employee_id if liveness_passed else None,
                             selected_face.detected_face.bbox if liveness_passed else None,
                         )
                         liveness_prompt = None if liveness_passed else liveness_state.prompt
+                    if (
+                        liveness_passed
+                        and attendance_mode in ("check_in", "check_out")
+                        and session.state == SessionState.TRACKING
+                    ):
+                        if session.request_intent(attendance_mode):
+                            countdown_start = time.time()
+                            logger.debug(
+                                f"PENDING_CONFIRM entered | emp={selected_face.employee_id} "
+                                f"| mode={attendance_mode} | countdown_started=3s"
+                            )
+
+            if session.state != SessionState.PENDING_CONFIRM:
+                countdown_start = None
 
             if selected_face is not None:
                 sx1, sy1, sx2, sy2 = [int(v) for v in selected_face.detected_face.bbox]
                 cv2.rectangle(display, (sx1, sy1), (sx2, sy2), (0, 255, 255), 3)
 
-            status_line = (
-                f"[{session.state.value}] {liveness_prompt}"
-                if (selected_face is not None and not liveness_passed and liveness_prompt)
-                else f"[{session.state.value}] {session.status_message}"
-            )
+            # --- Đếm ngược 3 giây khi đang PENDING_CONFIRM ở chế độ check_in / check_out ---
+            if (
+                not notification.is_active()
+                and session.state == SessionState.PENDING_CONFIRM
+                and attendance_mode in ("check_in", "check_out")
+                and countdown_start is not None
+            ):
+                elapsed_cd = time.time() - countdown_start
+                rem = 3 - int(elapsed_cd)
+                if rem > 0:
+                    action_lbl = "CHECK_IN" if attendance_mode == "check_in" else "CHECK_OUT"
+                    status_line = f"[PENDING_CONFIRM] {action_lbl} {session.pending_full_name} sau {rem}s [N/ESC: Hủy]"
+                else:
+                    emp_name = session.pending_full_name or (selected_face.full_name if selected_face else "")
+                    emp_id = session.pending_employee_id or (selected_face.employee_id if selected_face else "")
+                    logger.debug(
+                        f"Countdown completed | emp={emp_id} | mode={attendance_mode}"
+                    )
+                    res = session.confirm(db)
+                    logger.debug(f"Countdown confirm result | action={res.get('action') if res else None}")
+                    countdown_start = None
+                    if res:
+                        notification.show_result(res, emp_name)
+                        if res.get("action") in ("check_in", "check_out") and emp_id:
+                            _attendance_overlay[emp_id] = {
+                                "result": res,
+                                "name": emp_name,
+                                "expire": time.time() + 3.0,
+                            }
+                    status_line = f"[{session.state.value}] {session.status_message}"
+            else:
+                status_line = (
+                    f"[{session.state.value}] {liveness_prompt}"
+                    if (selected_face is not None and not liveness_passed and liveness_prompt)
+                    else f"[{session.state.value}] {session.status_message}"
+                )
+
+            if notification.is_active():
+                banner_color = (0, 220, 100) if notification.is_success else (0, 120, 255)
+                put_text_box_vi(
+                    display,
+                    notification.title,
+                    (max(20, w_img // 2 - 220), 60),
+                    size=26, text_color=banner_color, bg_color=(15, 15, 15),
+                )
+                put_text_box_vi(
+                    display,
+                    notification.detail,
+                    (max(20, w_img // 2 - 260), 108),
+                    size=20, text_color=(245, 245, 245), bg_color=(15, 15, 15),
+                )
             guide_color = (
                 (0, 255, 255) if session.state == SessionState.PENDING_CONFIRM
                 else (0, 220, 255) if (selected_face is not None and not liveness_passed)
@@ -606,13 +728,18 @@ def run_camera(pipeline: FaceRecognitionPipeline) -> None:
                 if liveness_passed:
                     session.request_intent("check_out")
             elif key in [ord("y"), ord("Y"), 13]:  # Y hoặc Enter
+                emp_name = session.pending_full_name or (selected_face.full_name if selected_face else "")
+                emp_id = session.pending_employee_id or (selected_face.employee_id if selected_face else "")
                 res = session.confirm(db)
-                if res and res.get("action") in ("check_in", "check_out"):
-                    _attendance_overlay[selected_face.employee_id] = {
-                        "result": res,
-                        "name": selected_face.full_name,
-                        "expire": time.time() + 4.0,
-                    }
+                logger.debug(f"Confirm key pressed | result_action={res.get('action') if res else None}")
+                if res:
+                    notification.show_result(res, emp_name)
+                    if res.get("action") in ("check_in", "check_out") and emp_id:
+                        _attendance_overlay[emp_id] = {
+                            "result": res,
+                            "name": emp_name,
+                            "expire": time.time() + 3.0,
+                        }
             elif key in [ord("n"), ord("N")]:
                 if session.state == SessionState.PENDING_CONFIRM:
                     session.cancel()
@@ -835,6 +962,13 @@ def parse_args():
         type=float,
         help="Override similarity threshold (mặc định từ .env)",
     )
+    parser.add_argument(
+        "--mode",
+        type=str,
+        choices=["auto", "check_in", "check_out"],
+        default="auto",
+        help="Chế độ chấm công (auto, check_in, check_out)",
+    )
     return parser.parse_args()
 
 
@@ -870,7 +1004,7 @@ def main():
     elif args.image:
         run_image(pipeline, args.image)
     else:
-        run_camera(pipeline)
+        run_camera(pipeline, attendance_mode=args.mode)
 
 
 if __name__ == "__main__":
