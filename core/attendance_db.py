@@ -23,6 +23,7 @@ Quy tắc:
 
 import sqlite3
 import os
+from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 from loguru import logger
@@ -87,8 +88,8 @@ class AttendanceDB:
     # ------------------------------------------------------------------
 
     def _init_db(self):
-        """Tạo bảng nếu chưa tồn tại."""
-        with self._conn() as conn:
+        """Tạo bảng nếu chưa tồn tại và thêm unique index nếu tương thích dữ liệu."""
+        with self._transaction() as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS attendance (
                     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -105,29 +106,65 @@ class AttendanceDB:
                 "CREATE INDEX IF NOT EXISTS idx_emp_date "
                 "ON attendance(employee_id, date)"
             )
+            dup = conn.execute(
+                "SELECT 1 FROM attendance GROUP BY employee_id, date HAVING COUNT(*) > 1 LIMIT 1"
+            ).fetchone()
+            if dup is None:
+                conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_emp_date "
+                    "ON attendance(employee_id, date)"
+                )
         logger.debug(f"AttendanceDB sẵn sàng: {self.db_path}")
 
     def _conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
         return conn
+
+    @contextmanager
+    def _transaction(self):
+        """Quản lý transaction SQLite an toàn (BEGIN IMMEDIATE, rollback khi lỗi, luôn đóng kết nối)."""
+        conn = self._conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     # ------------------------------------------------------------------
     # Logic chấm công chính
     # ------------------------------------------------------------------
 
+    def check_in(self, employee_id: str, full_name: str) -> Dict[str, Any]:
+        """Thực hiện CHECK_IN tường minh, từ chối nếu đã check-in hôm nay."""
+        return self.record(employee_id, full_name, action_mode="check_in")
+
+    def check_out(self, employee_id: str, full_name: str) -> Dict[str, Any]:
+        """Thực hiện CHECK_OUT tường minh, từ chối nếu chưa có CHECK_IN hợp lệ."""
+        return self.record(employee_id, full_name, action_mode="check_out")
+
     def record(
         self,
         employee_id: str,
         full_name: str,
+        action_mode: str = "auto",
     ) -> Dict[str, Any]:
         """
-        Ghi nhận một lần nhận diện thành công.
+        Ghi nhận một lần nhận diện thành công với SQLite transaction an toàn.
+
+        Args:
+            employee_id: Mã nhân viên.
+            full_name: Họ tên nhân viên.
+            action_mode: "auto" (mặc định), "check_in", hoặc "check_out".
 
         Returns dict với các key:
-          action        : "check_in" | "check_out" | "ignored"
+          action        : "check_in" | "check_out" | "ignored" | "rejected" | "error"
           message       : Chuỗi hiển thị lên màn hình
-          check_in_vn   : Giờ vào (chuỗi HH:MM:SS GMT+7)
+          check_in_vn   : Giờ vào (chuỗi HH:MM:SS GMT+7) hoặc None
           check_out_vn  : Giờ ra (chuỗi HH:MM:SS GMT+7) hoặc None
           work_duration : Chuỗi HH:MM:SS hoặc None
           work_seconds  : int
@@ -136,70 +173,113 @@ class AttendanceDB:
         today_vn = _today_vn()
         now_vn   = _to_vn(now_utc)
 
-        with self._conn() as conn:
-            row = conn.execute(
-                "SELECT * FROM attendance WHERE employee_id=? AND date=?",
-                (employee_id, today_vn)
-            ).fetchone()
+        try:
+            with self._transaction() as conn:
+                row = conn.execute(
+                    "SELECT * FROM attendance WHERE employee_id=? AND date=?",
+                    (employee_id, today_vn)
+                ).fetchone()
 
-            # ── CHECK_IN ──────────────────────────────────────────────
-            if row is None:
-                ci_str = now_vn.strftime("%H:%M:%S")
-                conn.execute(
-                    "INSERT INTO attendance (employee_id, full_name, check_in, check_out, date) "
-                    "VALUES (?, ?, ?, 'unknown', ?)",
-                    (employee_id, full_name, ci_str, today_vn)
-                )
-                logger.info(f"CHECK_IN  {full_name} ({employee_id}) lúc {ci_str}")
-                return {
-                    "action"       : "check_in",
-                    "message"      : f"Vào làm: {ci_str}",
-                    "check_in_vn"  : ci_str,
-                    "check_out_vn" : None,
-                    "work_duration": None,
-                    "work_seconds" : 0,
-                }
+                # ── Trường hợp chưa có bản ghi hôm nay ─────────────────
+                if row is None:
+                    if action_mode == "check_out":
+                        return {
+                            "action"       : "rejected",
+                            "message"      : "Chưa có CHECK_IN hợp lệ hôm nay",
+                            "check_in_vn"  : None,
+                            "check_out_vn" : None,
+                            "work_duration": None,
+                            "work_seconds" : 0,
+                        }
 
-            # ── Chống spam ────────────────────────────────────────────
-            co_val = row["check_out"]
-            last_time_str = co_val if (co_val and co_val != "unknown") else row["check_in"]
-            if last_time_str:
-                last_dt = _parse_db_time(last_time_str, row["date"] or today_vn)
-                elapsed = (now_vn - last_dt).total_seconds()
-                if elapsed < MIN_INTERVAL_SEC:
+                    ci_str = now_vn.strftime("%H:%M:%S")
+                    conn.execute(
+                        "INSERT INTO attendance (employee_id, full_name, check_in, check_out, date) "
+                        "VALUES (?, ?, ?, 'unknown', ?)",
+                        (employee_id, full_name, ci_str, today_vn)
+                    )
+                    logger.info(f"CHECK_IN  {full_name} ({employee_id}) lúc {ci_str}")
+                    return {
+                        "action"       : "check_in",
+                        "message"      : f"Vào làm: {ci_str}",
+                        "check_in_vn"  : ci_str,
+                        "check_out_vn" : None,
+                        "work_duration": None,
+                        "work_seconds" : 0,
+                    }
+
+                # ── Đã có CHECK_IN, từ chối CHECK_IN trùng ──────────────
+                if action_mode == "check_in":
                     ci_vn = _parse_db_time(row["check_in"], row["date"] or today_vn)
                     return {
-                        "action"       : "ignored",
-                        "message"      : f"Vừa chấm công ({int(elapsed)}s trước)",
+                        "action"       : "rejected",
+                        "message"      : f"Đã check-in hôm nay lúc {ci_vn.strftime('%H:%M:%S')}",
                         "check_in_vn"  : ci_vn.strftime("%H:%M:%S"),
                         "check_out_vn" : None,
                         "work_duration": None,
                         "work_seconds" : row["work_seconds"] or 0,
                     }
 
-            # ── CHECK_OUT ─────────────────────────────────────────────
-            ci_vn    = _parse_db_time(row["check_in"], row["date"] or today_vn)
-            work_sec = max(0, int((now_vn - ci_vn).total_seconds()))
-            duration = _fmt_duration(work_sec)
-            co_str   = now_vn.strftime("%H:%M:%S")
+                if not row["check_in"]:
+                    return {
+                        "action"       : "rejected",
+                        "message"      : "Bản ghi thiếu giờ CHECK_IN hợp lệ",
+                        "check_in_vn"  : None,
+                        "check_out_vn" : None,
+                        "work_duration": None,
+                        "work_seconds" : 0,
+                    }
 
-            conn.execute(
-                "UPDATE attendance SET check_out=?, work_seconds=? "
-                "WHERE employee_id=? AND date=?",
-                (co_str, work_sec, employee_id, today_vn)
-            )
-            logger.info(
-                f"CHECK_OUT {full_name} ({employee_id}) | "
-                f"Ra: {co_str} | "
-                f"Làm: {duration}"
-            )
+                # ── Chống spam ──────────────────────────────────────────
+                co_val = row["check_out"]
+                last_time_str = co_val if (co_val and co_val != "unknown") else row["check_in"]
+                if last_time_str:
+                    last_dt = _parse_db_time(last_time_str, row["date"] or today_vn)
+                    elapsed = (now_vn - last_dt).total_seconds()
+                    if elapsed < MIN_INTERVAL_SEC:
+                        ci_vn = _parse_db_time(row["check_in"], row["date"] or today_vn)
+                        return {
+                            "action"       : "ignored",
+                            "message"      : f"Vừa chấm công ({int(elapsed)}s trước)",
+                            "check_in_vn"  : ci_vn.strftime("%H:%M:%S"),
+                            "check_out_vn" : None,
+                            "work_duration": None,
+                            "work_seconds" : row["work_seconds"] or 0,
+                        }
+
+                # ── CHECK_OUT ───────────────────────────────────────────
+                ci_vn    = _parse_db_time(row["check_in"], row["date"] or today_vn)
+                work_sec = max(0, int((now_vn - ci_vn).total_seconds()))
+                duration = _fmt_duration(work_sec)
+                co_str   = now_vn.strftime("%H:%M:%S")
+
+                conn.execute(
+                    "UPDATE attendance SET check_out=?, work_seconds=? "
+                    "WHERE employee_id=? AND date=?",
+                    (co_str, work_sec, employee_id, today_vn)
+                )
+                logger.info(
+                    f"CHECK_OUT {full_name} ({employee_id}) | "
+                    f"Ra: {co_str} | "
+                    f"Làm: {duration}"
+                )
+                return {
+                    "action"       : "check_out",
+                    "message"      : f"Ra về: {co_str}  Làm: {duration}",
+                    "check_in_vn"  : ci_vn.strftime("%H:%M:%S"),
+                    "check_out_vn" : co_str,
+                    "work_duration": duration,
+                    "work_seconds" : work_sec,
+                }
+        except sqlite3.Error as exc:
+            logger.error(f"Lỗi SQLite khi chấm công ({employee_id}): {exc}")
             return {
-                "action"       : "check_out",
-                "message"      : f"Ra về: {co_str}  Làm: {duration}",
-                "check_in_vn"  : ci_vn.strftime("%H:%M:%S"),
-                "check_out_vn" : co_str,
-                "work_duration": duration,
-                "work_seconds" : work_sec,
+                "action"       : "error",
+                "message"      : "Lỗi cơ sở dữ liệu chấm công",
+                "check_in_vn"  : None,
+                "check_out_vn" : None,
+                "work_duration": None,
+                "work_seconds" : 0,
             }
 
     # ------------------------------------------------------------------
