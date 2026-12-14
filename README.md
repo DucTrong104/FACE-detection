@@ -1,567 +1,345 @@
-# OLPAI – Face Recognition & Automated Attendance System
+# OLPAI – Face Recognition Attendance System
 
-<p align="center">
-  <strong>AI-Powered Face Recognition Attendance System</strong>
-  <br>
-  Real-time face detection, face recognition and automated attendance management.
-</p>
+Hệ thống chấm công sử dụng công nghệ nhận diện khuôn mặt, xây dựng bằng Python, InsightFace, ONNX Runtime và Qdrant. OLPAI hỗ trợ đăng ký nhân viên, nhận diện khuôn mặt qua camera, ghi nhận chấm công và quản lý lịch sử thông qua giao diện quản trị.
 
-<p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.0-blue.svg" alt="Version">
-  <img src="https://img.shields.io/badge/Python-3.12-blue.svg" alt="Python">
-  <img src="https://img.shields.io/badge/ONNX_Runtime-DirectML-green.svg" alt="ONNX Runtime">
-  <img src="https://img.shields.io/badge/Platform-Windows-lightgrey.svg" alt="Platform">
-  <img src="https://img.shields.io/badge/Status-Stable-brightgreen.svg" alt="Status">
-</p>
+**Repository:** https://github.com/DucTrong104/FACE-detection
+
+**Current version:** `v1.5.0`
 
 ---
 
-## 1. Introduction
+## 1. Giới thiệu
 
-**OLPAI** is an AI-powered face recognition and automated attendance management system designed to identify registered employees in real time and record their attendance automatically.
+OLPAI được phát triển nhằm xây dựng một hệ thống chấm công tự động dựa trên nhận diện khuôn mặt.
 
-The system integrates face detection, facial feature extraction, vector similarity search and attendance management into a unified computer vision pipeline.
+Các chức năng chính:
 
-OLPAI uses **SCRFD** for face detection, **ArcFace** for face embedding extraction, **Qdrant** for facial vector storage and similarity search, and **SQLite** for attendance records.
+- Phát hiện khuôn mặt từ camera.
+- Trích xuất đặc trưng khuôn mặt (Face Embedding).
+- Nhận diện nhân viên bằng so khớp vector.
+- Đăng ký và quản lý dữ liệu khuôn mặt nhân viên.
+- Ghi nhận CHECK_IN và CHECK_OUT.
+- Hỗ trợ kiểm tra Liveness ở mức demonstration.
+- Quản lý lịch sử chấm công qua Admin Dashboard.
+- Xuất báo cáo CSV.
+- Sao lưu và khôi phục SQLite.
+- Logging và giám sát tài nguyên hệ thống.
 
-The application is designed to run on Windows with GPU acceleration through ONNX Runtime DirectML.
+## 2. Công nghệ sử dụng
 
-### Key objectives
-
-- Automate employee attendance using facial recognition.
-- Reduce manual attendance operations.
-- Provide real-time face identification.
-- Store and retrieve facial embeddings efficiently.
-- Maintain structured attendance records.
-- Provide a modular architecture for future development.
-
----
-
-## 2. Key Features
-
-### Face Detection
-- Real-time face detection using SCRFD-10GF.
-- Five facial landmarks detection.
-- Face localization from webcam frames.
-- Support for facial alignment before recognition.
-
-### Face Recognition
-- ArcFace-based facial feature extraction.
-- 512-dimensional facial embeddings.
-- Cosine similarity-based identity matching.
-- Employee identification using registered face data.
-
-### Employee Management
-- Register new employees.
-- Capture employee images using a webcam.
-- Register employees from image folders.
-- Batch employee registration.
-- List registered employees.
-- Delete employee records and associated face vectors.
-- Check duplicate employee IDs.
-
-### Automated Attendance
-- Automatic employee identification.
-- CHECK_IN and CHECK_OUT operations.
-- Attendance countdown: 3–2–1.
-- Automatic attendance window closing.
-- Attendance data stored in SQLite.
-- Working duration calculation.
-
-### Performance and Visualization
-- Separate UI and Worker threads.
-- GPU inference through ONNX Runtime DirectML.
-- Qdrant vector similarity search.
-- Real-time webcam processing.
-- Face and vector visualization utilities.
-
----
-
-## 3. System Architecture
-
-OLPAI follows a modular computer vision architecture.
-
-```text
-                 WEBCAM INPUT
-                      |
-                      v
-              VIDEO FRAME CAPTURE
-                      |
-                      v
-             SCRFD-10GF DETECTION
-              Face + 5 Landmarks
-                      |
-                      v
-               FACE ALIGNMENT
-                  112 x 112
-                      |
-                      v
-             ARCFACE EMBEDDING
-                512-D VECTOR
-                      |
-                      v
-              QDRANT VECTOR DB
-              COSINE SIMILARITY
-                      |
-                      v
-              IDENTITY MATCHING
-                      |
-                      v
-             ATTENDANCE PROCESSING
-                CHECK_IN / OUT
-                      |
-                      v
-                SQLITE DATABASE
-                      |
-                      v
-                 USER INTERFACE
-```
-
-### Technology Stack
-
-| Component | Technology |
+| Thành phần | Công nghệ |
 |---|---|
 | Programming Language | Python 3.12 |
-| Face Detection | SCRFD-10GF |
-| Face Recognition | ArcFace |
-| Model Format | ONNX |
-| Inference Runtime | ONNX Runtime DirectML |
-| Vector Database | Qdrant Local |
+| Face Detection | InsightFace – SCRFD |
+| Face Recognition | InsightFace – ArcFace |
+| Model Runtime | ONNX Runtime |
+| GPU Acceleration | DirectML |
+| Vector Database | Qdrant |
 | Relational Database | SQLite |
-| Image Processing | OpenCV |
-| Numerical Processing | NumPy |
-| UI Processing | Main Thread + Worker Thread |
+| GUI | OpenCV, Tkinter, Pillow |
+| Testing | Python unittest |
+| Version Control | Git, GitHub |
 
----
+### AI Models
 
-## 4. AI Models
+OLPAI sử dụng các model thuộc bộ InsightFace `buffalo_l`:
 
-OLPAI uses the InsightFace `buffalo_l` pretrained model package.
-
-| Model | Purpose |
+| Model | Chức năng |
 |---|---|
-| `det_10g.onnx` | SCRFD face detection and five landmarks |
-| `w600k_r50.onnx` | ArcFace face embedding extraction |
-| `1k3d68.onnx` | 3D facial landmark model |
-| `2d106det.onnx` | 2D facial landmark model |
-| `genderage.onnx` | Age and gender estimation |
+| `det_10g.onnx` | Phát hiện khuôn mặt và facial landmarks |
+| `w600k_r50.onnx` | Trích xuất face embedding 512 chiều |
+| `1k3d68.onnx` | Hỗ trợ ước lượng landmark 3D |
+| `2d106det.onnx` | Phát hiện 106 facial landmarks |
+| `genderage.onnx` | Ước lượng giới tính và độ tuổi |
 
-### Recognition Pipeline
+Các model bổ trợ có thể không được sử dụng trong luồng xử lý chính.
 
-**Step 1 – Face Detection**
+**Lưu ý:** Cần kiểm tra điều khoản giấy phép của InsightFace và các model pretrained trước khi triển khai thương mại.
 
-SCRFD detects faces and estimates five facial landmarks.
-
-**Step 2 – Face Alignment**
-
-Detected faces are aligned using facial landmarks and normalized to the ArcFace input size of 112 × 112 pixels.
-
-**Step 3 – Feature Extraction**
-
-ArcFace converts each aligned face into a 512-dimensional embedding vector.
-
-**Step 4 – Similarity Search**
-
-Qdrant retrieves the closest registered facial vectors using cosine similarity.
-
-**Step 5 – Identity Verification**
-
-The similarity score is compared against the configured recognition threshold.
-
-**Step 6 – Attendance Recording**
-
-When an employee is recognized, the attendance module processes the appropriate CHECK_IN or CHECK_OUT operation.
-
----
-
-## 5. Project Structure
+## 3. Kiến trúc hệ thống
 
 ```text
-face_recognition_pipeline/
+                    CAMERA INPUT
+                         |
+                         v
+                  FACE DETECTION
+                      SCRFD
+                         |
+                         v
+                 FACE ALIGNMENT
+                         |
+                         v
+                FEATURE EXTRACTION
+                      ArcFace
+                         |
+                         v
+                 FACE EMBEDDING
+                     512-D
+                         |
+                         v
+                FACE RECOGNITION
+                  Qdrant Search
+                         |
+              +----------+----------+
+              |                     |
+          Recognized            Unknown
+              |
+              v
+         LIVENESS CHECK
+              |
+              v
+        ATTENDANCE LOGIC
+          CHECK_IN/OUT
+              |
+         +----+----+
+         |         |
+         v         v
+       SQLite    ADMIN DASHBOARD
+                    |
+                    v
+               CSV REPORTS
+```
+
+### Các thành phần chính
+
+| Thành phần | Trách nhiệm |
+|---|---|
+| Face Detection | Phát hiện và xác định vị trí khuôn mặt |
+| Face Alignment | Căn chỉnh khuôn mặt trước khi trích xuất đặc trưng |
+| Face Recognition | So khớp embedding để xác định nhân viên |
+| Qdrant | Lưu trữ và tìm kiếm vector khuôn mặt |
+| Attendance Logic | Xử lý nghiệp vụ chấm công |
+| SQLite | Lưu lịch sử chấm công |
+| Liveness | Thực hiện challenge kiểm tra sự hiện diện |
+| Admin Dashboard | Tra cứu, thống kê và xuất báo cáo |
+| Logging | Ghi nhận hoạt động và lỗi |
+| Backup | Sao lưu và khôi phục dữ liệu SQLite |
+
+## 4. Cấu trúc dự án
+
+```text
+FACE-detection/
 │
 ├── core/
-│   ├── __init__.py
+│   ├── backup.py
+│   ├── logging_config.py
+│   ├── resource_monitor.py
 │   ├── attendance_db.py
-│   ├── config.py
-│   ├── face_detector.py
-│   ├── face_recognizer.py
-│   ├── font_utils.py
-│   ├── pipeline.py
-│   ├── vector_store.py
-│   └── vector_visualizer.py
+│   ├── liveness.py
+│   └── ...
 │
 ├── scripts/
 │   ├── register_employee.py
+│   ├── admin_dashboard.py
 │   ├── test_camera.py
-│   └── visualize_pipeline.py
+│   └── ...
 │
-├── models/
-│   └── models/
-│       └── buffalo_l/
-│           ├── det_10g.onnx
-│           ├── w600k_r50.onnx
-│           ├── 1k3d68.onnx
-│           ├── 2d106det.onnx
-│           └── genderage.onnx
+├── evaluation/
+│   └── ...
 │
 ├── data/
 │   └── attendance.db
 │
+├── models/
+│   └── ...
+│
 ├── qdrant_storage/
 │
-├── .gitignore
-├── requirements.txt
+├── start.py
 ├── README.md
-└── start.py
+└── .gitignore
 ```
 
-**Note:** Model files, employee face data, databases and runtime storage are local runtime assets. They are intentionally excluded from the Git repository.
+*Lưu ý: Đây là cấu trúc khái quát; một số thư mục chứa dữ liệu và model được tạo trong quá trình thiết lập hoặc vận hành. Các model và dữ liệu runtime không được quản lý trực tiếp trong Git.*
 
----
-
-## 6. Requirements
-
-### Hardware
-
-- Windows computer.
-- Webcam.
-- CPU compatible with the installed Python and ONNX Runtime packages.
-- Compatible GPU and DirectML support for GPU acceleration.
-
-### Software
+## 5. Yêu cầu hệ thống
 
 - Windows 10/11.
 - Python 3.12.
-- Git.
-- Required Python dependencies listed in `requirements.txt`.
+- Webcam.
+- GPU tương thích DirectML nếu muốn sử dụng GPU acceleration.
+- RAM đủ để chạy model và các thành phần liên quan.
+- Các model InsightFace cần thiết.
 
-GPU acceleration depends on the installed GPU driver, hardware compatibility and ONNX Runtime DirectML support.
+## 6. Cài đặt
 
----
-
-## 7. Installation
-
-### Step 1 – Clone the repository
+### Bước 1: Clone repository
 
 ```bash
 git clone https://github.com/DucTrong104/FACE-detection.git
-```
-
-```bash
 cd FACE-detection
 ```
 
-### Step 2 – Create a virtual environment
-
-```bash
-python -m venv .venv
-```
-
-Activate it in PowerShell:
+### Bước 2: Tạo môi trường Python
 
 ```powershell
-.venv\Scripts\Activate.ps1
+py -3.12 -m venv .venv
 ```
 
-### Step 3 – Install dependencies
+Kích hoạt môi trường:
 
-```bash
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+### Bước 3: Cài đặt dependencies
+
+Nếu repository có file `requirements.txt`:
+
+```powershell
 python -m pip install --upgrade pip
-```
-
-```bash
 pip install -r requirements.txt
 ```
 
-### Step 4 – Prepare InsightFace models
+Đảm bảo các package tương thích với phiên bản Python, ONNX Runtime và DirectML đang sử dụng.
 
-Download and install the InsightFace `buffalo_l` model package according to the project's model configuration.
+### Bước 4: Chuẩn bị model
 
-Ensure that the required ONNX model files are available in the directory expected by the application:
+- Chuẩn bị các model InsightFace cần thiết.
+- Đặt model đúng vị trí được cấu hình trong source code.
+- Kiểm tra khả năng tải model và khởi tạo ONNX Runtime.
 
-```text
-models/models/buffalo_l/
-```
+**Lưu ý:** Model files không được lưu trực tiếp trong repository. Người triển khai cần chuẩn bị chúng riêng.
 
-Required model files include:
+### Bước 5: Chuẩn bị camera và dữ liệu
 
-- `det_10g.onnx`
-- `w600k_r50.onnx`
+- Kết nối webcam.
+- Đảm bảo thư mục lưu trữ dữ liệu có quyền ghi.
+- Kiểm tra SQLite và Qdrant được khởi tạo đúng cách.
 
-The additional model files should also be supplied if required by the configured InsightFace model package.
+## 7. Sử dụng
 
-**Important:** The pretrained model weights are not included in this Git repository. Check the applicable model licensing terms before commercial deployment.
-
-### Step 5 – Configure the environment
-
-Prepare the environment variables required by the application.
-
-Use `.env.example` as a configuration template if provided. Never commit actual credentials or secrets.
-
----
-
-## 8. Running the Application
-
-Run the main application:
+### 7.1. Khởi chạy hệ thống chấm công
 
 ```powershell
 python start.py
 ```
 
-Alternatively, using the project's virtual environment:
+Hệ thống sẽ khởi tạo các thành phần cần thiết và sử dụng camera để nhận diện khuôn mặt.
 
-```powershell
-.\.venv\Scripts\python.exe start.py
-```
-
-### Available commands
-
-List registered employees:
-
-```powershell
-python start.py --list
-```
-
-Register an employee:
-
-```powershell
-python start.py --register
-```
-
-Visualize the recognition pipeline:
-
-```powershell
-python start.py --visualize
-```
-
----
-
-## 9. Employee Registration
-
-OLPAI provides an employee registration utility.
-
-Run:
+### 7.2. Đăng ký nhân viên
 
 ```powershell
 python scripts/register_employee.py
 ```
 
-The registration utility supports:
+Thực hiện đăng ký theo hướng dẫn của chương trình.
 
-- Webcam-based registration.
-- Image-folder registration.
-- Batch registration.
-- Employee listing.
-- Employee deletion.
-- Duplicate employee ID validation.
+Sau khi đăng ký, embedding của nhân viên được lưu vào Qdrant để phục vụ nhận diện.
 
-Employee registration creates facial embeddings that are stored in Qdrant.
+**Không cần retrain model khi thêm nhân viên mới.**
 
-Adding a new employee does not require retraining the pretrained ArcFace model.
+### 7.3. Mở Admin Dashboard
 
----
-
-## 10. Database Design
-
-OLPAI uses two separate data storage systems.
-
-### Qdrant – Facial Vector Database
-
-Qdrant Local stores employee-related facial embeddings and supports vector similarity search.
-
-Main responsibilities:
-
-- Store facial embeddings.
-- Retrieve similar face vectors.
-- Associate vectors with employee identifiers.
-- Support employee vector management.
-
-### SQLite – Attendance Database
-
-SQLite stores attendance records and employee attendance information.
-
-The attendance database includes fields such as:
-
-| Field | Description |
-|---|---|
-| employee_id | Employee identifier |
-| full_name | Employee full name |
-| check_in | Check-in time |
-| check_out | Check-out time |
-| work_seconds | Total working duration |
-| date | Attendance date |
-
-Timestamps are recorded using the GMT+7 time zone.
-
----
-
-## 11. Recognition Configuration
-
-The face recognition threshold is configured through the application settings.
-
-Current initial threshold:
-
-```python
-SIMILARITY_THRESHOLD = 0.5
-```
-
-This is a configurable starting value, not a universally validated recognition threshold.
-
-The threshold should be calibrated using representative validation data and evaluated on an independent test dataset.
-
-Recommended evaluation metrics:
-
-- False Acceptance Rate (FAR).
-- False Rejection Rate (FRR).
-- True Acceptance Rate (TAR).
-- Equal Error Rate (EER).
-- Recognition latency.
-- Processing throughput (FPS).
-
-Recognition performance depends on camera quality, lighting, face pose, enrollment quality and deployment conditions.
-
----
-
-## 12. Performance Architecture
-
-OLPAI separates user interface processing from computationally intensive recognition tasks.
-
-### Main Thread
-
-Responsible for:
-
-- User interface operations.
-- Webcam display.
-- User interaction.
-- Attendance feedback.
-
-### Worker Thread
-
-Responsible for:
-
-- Face detection.
-- Face alignment.
-- Embedding extraction.
-- Vector similarity search.
-- Recognition processing.
-
-### GPU Acceleration
-
-ONNX Runtime DirectML is used for GPU inference on compatible Windows hardware.
-
-Qdrant and SQLite handle vector retrieval and attendance data operations separately from neural network inference.
-
----
-
-## 13. Security and Privacy
-
-Facial embeddings are biometric data and must be handled with appropriate security controls.
-
-Recommended deployment practices:
-
-- Protect employee biometric data.
-- Restrict access to employee registration and deletion.
-- Protect database files and local storage.
-- Do not upload employee images or embeddings to public repositories.
-- Secure backups and recovery procedures.
-- Protect environment variables and credentials.
-- Obtain appropriate authorization and consent before biometric data collection.
-- Define data retention and deletion policies.
-
-OLPAI v1.0.0 should not be considered a complete biometric security or anti-spoofing solution without additional security testing.
-
----
-
-## 14. Current Limitations
-
-The following areas require further validation or development:
-
-- Recognition threshold calibration.
-- Independent recognition accuracy evaluation.
-- Presentation attack detection and anti-spoofing.
-- Multi-camera concurrency testing.
-- Backup and recovery procedures.
-- Administrative dashboard and reporting.
-- Production deployment hardening.
-
-The system should be tested under real operating conditions before production deployment.
-
----
-
-## 15. Roadmap
-
-### Version 1.0.0 – Initial Release
-
-- [x] Real-time face detection with SCRFD.
-- [x] Face recognition with ArcFace.
-- [x] 512-dimensional facial embeddings.
-- [x] Qdrant Local vector storage.
-- [x] SQLite attendance database.
-- [x] Employee registration utility.
-- [x] Automated CHECK_IN / CHECK_OUT.
-- [x] GPU inference using DirectML.
-- [x] Worker-thread processing architecture.
-
-### Future Development
-
-- [ ] Recognition benchmark and threshold calibration.
-- [ ] Anti-spoofing and liveness detection.
-- [ ] Attendance dashboard.
-- [ ] Excel attendance export.
-- [ ] Role-based access control.
-- [ ] Multi-camera support.
-- [ ] Automated database backup.
-- [ ] Production deployment and monitoring.
-
----
-
-## 16. Version
-
-**Current Version:** v1.0.0  
-**Release:** Initial OLPAI release  
-**Repository:** https://github.com/DucTrong104/FACE-detection
-
----
-
-## 17. License
-
-The license for this repository and the licensing terms of third-party dependencies and pretrained model weights should be reviewed before redistribution or commercial deployment.
-
-Do not assume that the project's source code license automatically grants redistribution rights for pretrained InsightFace model weights.
-
----
-
-## 18. Author
-
-**OLPAI – Face Recognition & Automated Attendance System**
-
-GitHub: https://github.com/DucTrong104
-
----
-
-<p align="center">
-  <strong>OLPAI v1.0.0</strong>
-  <br>
-  AI-powered attendance automation.
-</p>
-
-
----
-
-## Đánh giá hiệu năng (v1.1.0)
-
-Module `evaluation/` hỗ trợ đánh giá độ chính xác nhận diện (FAR, FRR, TAR, EER, biểu đồ phân phối & ROC) độc lập với hệ thống chấm công. Xem hướng dẫn chi tiết tại [evaluation/README.md](evaluation/README.md).
-
----
-
-## Chống giả mạo cơ bản — Liveness (v1.2.0 Experimental)
-
-Hệ thống bổ sung cơ chế **Challenge-Response** thử nghiệm trong `core/liveness.py` trước khi cho phép chấm công `CHECK_IN` / `CHECK_OUT`:
-- Yêu cầu người dùng thực hiện ngẫu nhiên một thử thách (`Quay đầu sang TRÁI`, `Quay đầu sang PHẢI`, hoặc `Tiến SÁT camera hơn`) trong thời gian giới hạn (`8s`).
-- Kiểm tra dựa trên 5-point landmarks của SCRFD và kích thước bounding box (không dùng nháy mắt do 5 điểm landmarks chưa đủ tin cậy).
-- **Giới hạn:** Đây là cơ chế thử nghiệm mức cơ bản cho đồ án, chưa thay thế các hệ thống anti-spoofing chuyên sâu (3D/IR/passive liveness) và cần kiểm thử thực tế trước khi đánh giá độ tin cậy.
-
-**Chạy unit test liveness:**
 ```powershell
-d:\OLPAI\.venv\Scripts\python.exe -m unittest core/test_liveness.py -v
+python start.py --dashboard
 ```
+
+Dashboard hỗ trợ:
+
+- Xem thống kê chấm công.
+- Tìm kiếm nhân viên.
+- Lọc dữ liệu theo ngày.
+- Xem lịch sử CHECK_IN / CHECK_OUT.
+- Phân trang kết quả.
+- Xuất báo cáo CSV.
+
+### 7.4. Sao lưu SQLite
+
+```powershell
+python core/backup.py --backup
+```
+
+### 7.5. Khôi phục SQLite
+
+```powershell
+python core/backup.py --restore backups\<backup-file>.db --confirm
+```
+
+Thay `<backup-file>.db` bằng tên file backup thực tế.
+
+Lệnh restore yêu cầu xác nhận khi ghi đè database hiện có. Database được khôi phục qua file tạm và kiểm tra tính toàn vẹn trước khi thay thế database đích.
+
+**Lưu ý:** Backup hiện tại tập trung vào SQLite. Qdrant Local Storage cần quy trình sao lưu riêng; dừng ứng dụng trước khi sao chép thư mục `qdrant_storage/`.
+
+## 8. Kiểm thử
+
+OLPAI sử dụng Python `unittest` để kiểm tra các thành phần.
+
+Chạy toàn bộ unit tests:
+
+```powershell
+python -m unittest discover -s . -p "test_*.py" -v
+```
+
+Kết quả kiểm thử tại phiên bản v1.5.0:
+
+| Test module | Số lượng |
+|---|---:|
+| test_attendance.py | 5 |
+| test_dashboard.py | 5 |
+| test_liveness.py | 4 |
+| test_stability.py | 5 |
+| test_evaluation.py | 6 |
+| **Total** | **25** |
+
+**Kết quả: 25/25 tests passed.**
+
+Lưu ý: Unit tests không thay thế kiểm thử camera, GPU và môi trường triển khai thực tế.
+
+## 9. Các phiên bản phát triển
+
+| Version | Nội dung | Trạng thái |
+|---|---|---|
+| v1.0.0 | Core System | Released |
+| v1.1.0 | Recognition Evaluation | Released |
+| v1.2.0 | Basic Anti-Spoofing Demonstration | Released |
+| v1.3.0 | Attendance Logic & Data Integrity | Released |
+| v1.4.0 | Admin Dashboard & Reports | Released |
+| v1.5.0 | Testing, Logging, Backup & Stability | Released |
+| v2.0.0 | Packaging & Deployment Preparation | Planned |
+
+### v2.0.0 – Packaging & Deployment
+
+Định hướng phát triển tiếp theo:
+
+- Đóng gói ứng dụng thành executable cho Windows.
+- Chuẩn hóa quản lý dependencies.
+- Tổ chức model và dữ liệu runtime.
+- Chuẩn hóa cấu hình hệ thống.
+- Hoàn thiện quy trình cài đặt và khởi chạy.
+- Kiểm thử trên máy Windows chưa cài Python.
+- Hoàn thiện tài liệu triển khai và vận hành.
+
+## 10. Các giới hạn hiện tại
+
+OLPAI hiện vẫn đang trong giai đoạn phát triển và hoàn thiện.
+
+1. **Recognition Threshold:** Ngưỡng similarity hiện tại chưa được hiệu chỉnh đầy đủ trên tập validation/test độc lập.
+2. **Liveness Detection:** Cơ chế hiện tại ở mức demonstration, chưa đủ cơ sở để khẳng định khả năng chống giả mạo trong môi trường production.
+3. **Camera Testing:** Chưa hoàn tất kiểm thử tải dài hạn trên nhiều loại camera và điều kiện ánh sáng.
+4. **Qdrant Backup:** Chưa tích hợp quy trình backup/restore tự động cho Qdrant Local Storage.
+5. **Deployment:** Chưa hoàn thiện đóng gói và kiểm thử triển khai trên máy Windows sạch.
+
+## 11. Định hướng phát triển
+
+Mục tiêu của OLPAI là phát triển thành hệ thống chấm công khuôn mặt có khả năng triển khai thực tế.
+
+Các hướng phát triển dài hạn:
+
+- Nâng cao độ tin cậy của face recognition.
+- Đánh giá và hiệu chỉnh threshold trên dữ liệu thực tế.
+- Nâng cấp cơ chế anti-spoofing.
+- Hoàn thiện quản lý nhân viên và dữ liệu.
+- Tăng khả năng phục hồi và sao lưu dữ liệu.
+- Đóng gói và triển khai ứng dụng độc lập trên Windows.
+
+## 12. License
+
+Kiểm tra giấy phép của các thư viện và model bên thứ ba trước khi phân phối hoặc sử dụng OLPAI trong môi trường thương mại.
+
+---
+
+**OLPAI – Face Recognition Attendance System**
+
+Built with Python, InsightFace, ONNX Runtime, Qdrant and SQLite.
