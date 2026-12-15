@@ -24,6 +24,8 @@ from core.config import config
 from core.face_detector import FaceDetector, DetectedFace
 from core.face_recognizer import FaceRecognizer, FaceEmbedding
 from core.vector_store import VectorStore, SearchResult
+# [ADD] Dùng bộ kiểm tra chung (core/validation.py) → cùng quy tắc với GUI/CLI.
+from core.validation import validate_employee_id, validate_full_name
 
 
 # ------------------------------------------------------------------
@@ -246,28 +248,15 @@ class FaceRecognitionPipeline:
             )
 
         # Bước 3: Tìm kiếm trong Qdrant
-        match: Optional[SearchResult] = \
-            self.store.find_best_match(face_embedding.embedding)
-
-        # Xác định trạng thái
-        if match is None:
-            # find_best_match trả về None khi:
-            # (a) không có kết quả nào vượt threshold → UNKNOWN
-            # (b) hai ứng viên quá gần nhau (gap < 0.05) → AMBIGUOUS
-            # Phân biệt bằng cách search lại không dùng threshold
-            raw = self.store.search(
-                face_embedding.embedding,
-                top_k=2,
-                score_threshold=0.0,  # không lọc
-            )
-
-            if raw and raw[0].similarity >= config.SIMILARITY_THRESHOLD:
-                # Có kết quả vượt threshold nhưng bị từ chối do ambiguous
-                status = RecognitionStatus.AMBIGUOUS
-            else:
-                status = RecognitionStatus.UNKNOWN
-        else:
-            status = RecognitionStatus.RECOGNIZED
+        # [FIX] Trước đây: find_best_match() rồi, nếu None, search() LẦN 2 để phân
+        # biệt Unknown/Ambiguous → 2 query Qdrant cho mỗi mặt lạ mỗi frame.
+        # Giờ match_with_status() trả về cả kết quả lẫn trạng thái chỉ với 1 query
+        # → giảm độ trễ, tăng FPS khi có nhiều người lạ trong khung hình.
+        match, status_str = self.store.match_with_status(face_embedding.embedding)
+        status = {
+            "recognized": RecognitionStatus.RECOGNIZED,
+            "ambiguous": RecognitionStatus.AMBIGUOUS,
+        }.get(status_str, RecognitionStatus.UNKNOWN)
 
         processing_time = (time.time() - t_start) * 1000
 
@@ -313,6 +302,7 @@ class FaceRecognitionPipeline:
         images: List[np.ndarray],
         min_samples: int = 1,
         embeddings: Optional[List[np.ndarray]] = None,
+        allow_existing: bool = False,
     ) -> Tuple[bool, str]:
         """
         Đăng ký nhân viên mới vào hệ thống.
@@ -323,12 +313,36 @@ class FaceRecognitionPipeline:
             images: Danh sách ảnh BGR (tối thiểu 1, khuyến nghị 3-5).
                     Mỗi ảnh nên chụp ở góc/ánh sáng khác nhau.
             min_samples: Số mẫu tối thiểu để đăng ký thành công.
+            allow_existing: [ADD] True = cho phép THÊM mẫu vào mã đã tồn tại
+                    (CLI lựa chọn "Thêm mẫu"). Mặc định False → từ chối trùng ID.
 
         Returns:
             (success: bool, message: str)
         """
         if not self._initialized:
             self.initialize()
+
+        # [ADD] Kiểm tra đầu vào NGAY TẠI pipeline (điểm vào chung của mọi chế độ).
+        # Trước đây chỉ CLI folder/camera kiểm tra trùng ID; batch mode và code gọi
+        # trực tiếp pipeline có thể ghi ID rỗng/sai định dạng hoặc trộn mẫu 2 người.
+        employee_id = (employee_id or "").strip()
+        full_name = (full_name or "").strip()
+        ok, err = validate_employee_id(employee_id)
+        if not ok:
+            return False, err
+        ok, err = validate_full_name(full_name)
+        if not ok:
+            return False, err
+
+        existing_count = 0
+        if self.store.employee_exists(employee_id):
+            if not allow_existing:
+                return False, (
+                    f"Mã nhân viên '{employee_id}' đã tồn tại. "
+                    f"Hãy dùng mã khác, hoặc xóa/thêm mẫu qua scripts/register_employee.py."
+                )
+            # [ADD] Đánh số sample_index nối tiếp thay vì lặp lại từ 0
+            existing_count = len(self.store.get_employee_points(employee_id))
 
         if embeddings is not None:
             valid_embeddings = [e for e in embeddings if e is not None]
@@ -341,12 +355,22 @@ class FaceRecognitionPipeline:
             failed_images = 0
 
             for i, img in enumerate(images):
-                # Phát hiện khuôn mặt
-                face = self.detector.detect_largest(img)
-                if face is None:
+                # [FIX] Trước đây dùng detect_largest() → nếu ảnh có 2 người, lặng lẽ lấy
+                # mặt to nhất → có thể đăng ký NHẦM người đứng gần camera hơn.
+                # Giờ yêu cầu đúng 1 khuôn mặt/ảnh, nhất quán với evaluator
+                # (evaluator cũng bỏ qua ảnh nhiều mặt).
+                faces = self.detector.detect(img, min_face_size=self.MIN_FACE_SIZE)
+                if len(faces) == 0:
                     logger.warning(f"Ảnh {i+1}: Không phát hiện khuôn mặt")
                     failed_images += 1
                     continue
+                if len(faces) > 1:
+                    logger.warning(
+                        f"Ảnh {i+1}: Phát hiện {len(faces)} khuôn mặt — bỏ qua để tránh đăng ký nhầm người"
+                    )
+                    failed_images += 1
+                    continue
+                face = faces[0]
 
                 if face.score < self.MIN_FACE_SCORE:
                     logger.warning(
@@ -380,6 +404,7 @@ class FaceRecognitionPipeline:
                 employee_id=employee_id,
                 full_name=full_name,
                 embeddings=valid_embeddings,
+                start_index=existing_count,
             )
         except Exception as exc:
             msg = f"Lỗi lưu dữ liệu vào Qdrant ({exc}). Đã hủy đăng ký, vui lòng thử lại từ đầu."
@@ -399,12 +424,12 @@ class FaceRecognitionPipeline:
         employee_id: str,
         full_name: str,
         folder_path: str,
+        allow_existing: bool = False,
     ) -> Tuple[bool, str]:
         """
         Đăng ký nhân viên từ thư mục chứa ảnh.
         Tự động đọc tất cả file .jpg, .jpeg, .png trong thư mục.
         """
-        import os
         from pathlib import Path
 
         folder = Path(folder_path)
@@ -431,7 +456,10 @@ class FaceRecognitionPipeline:
             f"từ {len(images)} ảnh trong {folder_path}"
         )
 
-        return self.register_employee(employee_id, full_name, images)
+        # [FIX] Truyền allow_existing xuống để CLI "Thêm mẫu" hoạt động với kiểm tra trùng ID mới
+        return self.register_employee(
+            employee_id, full_name, images, allow_existing=allow_existing
+        )
 
     # ------------------------------------------------------------------
     # HIỂN THỊ KẾT QUẢ

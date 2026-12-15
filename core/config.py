@@ -3,10 +3,28 @@ Quản lý cấu hình toàn bộ hệ thống từ file .env
 """
 
 import os
+from pathlib import Path
+
 import onnxruntime as ort
 from dotenv import load_dotenv
 
-load_dotenv()
+# [ADD] Thư mục gốc dự án, tính từ vị trí file này (core/config.py → ..).
+# Lý do: trước đây mọi đường dẫn (./qdrant_storage, ./models, ../data, ../logs)
+# phụ thuộc thư mục đang đứng khi chạy lệnh (CWD). Chạy từ thư mục khác sẽ tạo
+# DB/model/ảnh ở chỗ lạ ngoài dự án. Neo về BASE_DIR giúp chạy ở đâu cũng đúng.
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+# [FIX] Đọc .env ở thư mục gốc dự án thay vì CWD (cùng lý do như trên).
+load_dotenv(BASE_DIR / ".env")
+
+
+def _project_path(value: str) -> str:
+    """
+    [ADD] Chuyển đường dẫn tương đối trong .env thành tuyệt đối theo BASE_DIR.
+    Đường dẫn tuyệt đối do người dùng cấu hình được giữ nguyên.
+    """
+    p = Path(value)
+    return str(p if p.is_absolute() else (BASE_DIR / p).resolve())
 
 
 def _resolve_providers() -> list:
@@ -60,11 +78,29 @@ class Config:
     QDRANT_PORT: int        = int(os.getenv("QDRANT_PORT", 6333))
     QDRANT_COLLECTION: str  = os.getenv("QDRANT_COLLECTION", "employees")
     QDRANT_MODE: str        = os.getenv("QDRANT_MODE", "local")
-    QDRANT_LOCAL_PATH: str  = os.getenv("QDRANT_LOCAL_PATH", "./qdrant_storage")
+    # [FIX] Neo về BASE_DIR để không tạo DB rỗng mới khi chạy từ thư mục khác
+    # (trước đây "mất" nhân viên chỉ vì đổi CWD).
+    QDRANT_LOCAL_PATH: str  = _project_path(os.getenv("QDRANT_LOCAL_PATH", "qdrant_storage"))
 
     # --- InsightFace / ONNX Runtime ---
     INSIGHTFACE_MODEL: str  = os.getenv("INSIGHTFACE_MODEL", "buffalo_l")
-    MODEL_DIR: str          = os.getenv("MODEL_DIR", "./models")
+    # [FIX] Neo về BASE_DIR để không tải lại model (~300MB) mỗi khi đổi CWD.
+    MODEL_DIR: str          = _project_path(os.getenv("MODEL_DIR", "models"))
+
+    # [ADD] Số chiều embedding mong đợi của model ArcFace (buffalo_l/buffalo_s = 512).
+    # Dùng để kiểm tra collection Qdrant và từng vector trước khi ghi.
+    EMBEDDING_DIM: int      = int(os.getenv("EMBEDDING_DIM", 512))
+
+    # --- Thư mục dữ liệu / log ---
+    # [ADD] Thay cho các chuỗi "../data", "../logs" rải rác trong scripts/,
+    # vốn ghi file RA NGOÀI dự án khi chạy từ thư mục gốc.
+    DATA_DIR: str           = _project_path(os.getenv("DATA_DIR", "data"))
+    LOGS_DIR: str           = _project_path(os.getenv("LOGS_DIR", "logs"))
+
+    # --- Đăng ký nhân viên ---
+    # [NOTE] Định dạng mã nhân viên được kiểm tra trong core/validation.py
+    # (đọc biến môi trường EMPLOYEE_ID_PATTERN, mặc định ^[A-Za-z0-9_-]{1,32}$).
+    # Đặt ở module riêng để start.py/test import nhanh, không kéo theo model.
 
     # Provider được tự động resolve — GPU nếu có, fallback CPU
     PROVIDERS: list         = _resolve_providers()
@@ -74,8 +110,14 @@ class Config:
     ACTIVE_PROVIDER: str    = PROVIDERS[0].replace("ExecutionProvider", "")
 
     # --- Recognition ---
+    # [NOTE] 0.5 là giá trị khởi điểm. Ngưỡng nên được chọn có căn cứ bằng
+    # evaluation/select_threshold.py trên tập validation rồi ghi vào .env
+    # (SIMILARITY_THRESHOLD=...), không đặt tay.
     SIMILARITY_THRESHOLD: float = float(os.getenv("SIMILARITY_THRESHOLD", 0.5))
     TOP_K: int              = int(os.getenv("TOP_K", 5))
+    # [ADD] Khoảng cách similarity tối thiểu giữa người đứng đầu và người thứ 2
+    # (khác người) để chấp nhận kết quả. Trước đây hard-code 0.05 trong vector_store.
+    AMBIGUITY_GAP: float    = float(os.getenv("AMBIGUITY_GAP", 0.05))
 
     # --- Camera ---
     CAMERA_SOURCE           = os.getenv("CAMERA_SOURCE", "0")

@@ -37,6 +37,7 @@ from pathlib import Path
 from loguru import logger
 from tqdm import tqdm
 
+from core.config import config
 from core.pipeline import FaceRecognitionPipeline
 
 
@@ -50,7 +51,9 @@ logger.add(
     level="INFO",
 )
 logger.add(
-    "../logs/register_{time:YYYY-MM-DD}.log",
+    # [FIX] "../logs" phụ thuộc CWD → khi chạy từ thư mục gốc, log bị ghi RA NGOÀI
+    # dự án. Dùng config.LOGS_DIR (neo theo thư mục gốc) để luôn đúng chỗ.
+    str(Path(config.LOGS_DIR) / "register_{time:YYYY-MM-DD}.log"),
     rotation="1 day",
     retention="7 days",
     level="DEBUG",
@@ -66,6 +69,7 @@ def register_from_folder(
     employee_id: str,
     full_name: str,
     folder_path: str,
+    allow_existing: bool = False,
 ) -> None:
     """Đăng ký nhân viên từ thư mục chứa ảnh."""
     logger.info(f"Đăng ký từ thư mục: {folder_path}")
@@ -74,6 +78,7 @@ def register_from_folder(
         employee_id=employee_id,
         full_name=full_name,
         folder_path=folder_path,
+        allow_existing=allow_existing,
     )
 
     if success:
@@ -93,6 +98,7 @@ def register_from_camera(
     full_name: str,
     num_samples: int = 5,
     save_images: bool = True,
+    allow_existing: bool = False,
 ) -> None:
     """
     Chụp ảnh khuôn mặt trực tiếp từ camera và đăng ký.
@@ -114,7 +120,9 @@ def register_from_camera(
     # Thư mục lưu ảnh đã chụp
     save_dir = None
     if save_images:
-        save_dir = Path(f"../data/employees/{employee_id}")
+        # [FIX] "../data/employees" ghi ảnh ra ngoài dự án khi chạy từ thư mục gốc
+        # (đúng như hướng dẫn ở đầu file). Dùng config.DATA_DIR neo theo thư mục gốc.
+        save_dir = Path(config.DATA_DIR) / "employees" / employee_id
         save_dir.mkdir(parents=True, exist_ok=True)
 
     captured_images = []
@@ -140,8 +148,17 @@ def register_from_camera(
         # Phát hiện khuôn mặt để hiển thị hướng dẫn
         faces = pipeline.detector.detect(frame)
 
-        if faces:
-            # Vẽ bounding box khuôn mặt lớn nhất
+        if len(faces) > 1:
+            # [ADD] Cảnh báo trực quan khi có >1 người: vẽ tất cả mặt màu đỏ để
+            # người dùng biết vì sao chưa chụp được (tránh đăng ký nhầm người bên cạnh).
+            for f in faces:
+                fx1, fy1, fx2, fy2 = f.bbox
+                cv2.rectangle(display, (fx1, fy1), (fx2, fy2), (0, 0, 255), 2)
+            cv2.putText(display, f"Phat hien {len(faces)} khuon mat - chi 1 nguoi!",
+                        (10, frame.shape[0] - 15),
+                        font, 0.6, (0, 0, 255), 1, cv2.LINE_AA)
+        elif faces:
+            # Vẽ bounding box khuôn mặt duy nhất
             face = faces[0]
             x1, y1, x2, y2 = face.bbox
             color = (0, 255, 0) if face.score >= 0.7 else (0, 165, 255)
@@ -178,6 +195,12 @@ def register_from_camera(
         if key == ord(" "):
             if not faces:
                 logger.warning("Không phát hiện khuôn mặt, chưa chụp được")
+                continue
+
+            # [FIX] Trước đây lấy faces[0] dù có nhiều người → người đứng gần
+            # camera hơn có thể bị đăng ký nhầm. Giờ từ chối chụp khi ≠ 1 mặt.
+            if len(faces) > 1:
+                logger.warning(f"Phát hiện {len(faces)} khuôn mặt, chỉ để 1 người trong khung hình")
                 continue
 
             face = faces[0]
@@ -235,6 +258,7 @@ def register_from_camera(
         images=captured_images,
         min_samples=num_samples,
         embeddings=captured_embeddings,
+        allow_existing=allow_existing,
     )
 
     if success:
@@ -431,6 +455,9 @@ def main():
         sys.exit(1)
 
     # Kiểm tra trùng mã nhân viên trước khi đăng ký
+    # [ADD] Cờ cho biết người dùng chọn "Thêm mẫu" → truyền xuống pipeline,
+    # vì pipeline giờ mặc định từ chối ID trùng.
+    allow_existing = False
     if args.mode in ("folder", "camera") and args.id:
         while True:
             existing = pipeline.store.get_employee_points(args.id)
@@ -455,6 +482,7 @@ def main():
             elif choice == "2":
                 logger.info(f"Sẽ thêm mẫu mới vào '{args.id}' ({emp_name})")
                 args.name = emp_name  # giữ nguyên tên cũ
+                allow_existing = True
                 break
             elif choice == "3":
                 pipeline.store.delete_employee(args.id)
@@ -470,17 +498,19 @@ def main():
         if not all([args.id, args.name, args.folder]):
             logger.error("Chế độ folder cần: --id, --name, --folder")
             sys.exit(1)
-        register_from_folder(pipeline, args.id, args.name, args.folder)
+        register_from_folder(pipeline, args.id, args.name, args.folder, allow_existing)
 
     elif args.mode == "camera":
         if not all([args.id, args.name]):
             logger.error("Chế độ camera cần: --id, --name")
             sys.exit(1)
-        register_from_camera(pipeline, args.id, args.name, args.samples)
+        register_from_camera(pipeline, args.id, args.name, args.samples,
+                             allow_existing=allow_existing)
 
     elif args.mode == "batch":
         if not args.root:
-            args.root = "../data/employees"
+            # [FIX] Thay "../data/employees" (phụ thuộc CWD) bằng đường dẫn tuyệt đối
+            args.root = str(Path(config.DATA_DIR) / "employees")
         register_batch(pipeline, args.root)
 
     # In thống kê sau khi đăng ký
