@@ -202,7 +202,8 @@ def run_visualize(threshold_override: float = None):
     )
     logger.info("Phím: Q=thoát  S=screenshot  F=freeze  +/-=ngưỡng  R=reset")
 
-    screenshot_dir = Path("../logs/screenshots")
+    # [FIX] Tránh lưu ảnh chụp màn hình ra ngoài dự án khi chạy từ thư mục gốc
+    screenshot_dir = Path(config.LOGS_DIR) / "screenshots"
     screenshot_dir.mkdir(parents=True, exist_ok=True)
 
     frozen       = False

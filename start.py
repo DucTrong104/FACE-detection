@@ -133,6 +133,16 @@ def validate_employee_input(employee_id: str, full_name: str, existing_ids: set)
     name = (full_name or "").strip()
     if not emp_id or not name:
         return False, "Vui lòng nhập đầy đủ Mã nhân viên và Họ và tên."
+    # [ADD] Kiểm tra định dạng ID bằng bộ quy tắc chung (core/validation.py).
+    # Trước đây GUI chấp nhận cả "EMP 01", "a/b"... → gây lỗi đường dẫn ảnh
+    # data/employees/<id> và không nhất quán với CLI/pipeline.
+    from core.validation import validate_employee_id, validate_full_name
+    ok, msg = validate_employee_id(emp_id)
+    if not ok:
+        return False, msg
+    ok, msg = validate_full_name(name)
+    if not ok:
+        return False, msg
     if emp_id in existing_ids:
         return False, f"Mã nhân viên '{emp_id}' đã tồn tại. Vui lòng nhập mã khác."
     return True, ""

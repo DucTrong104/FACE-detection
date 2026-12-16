@@ -1,8 +1,8 @@
 """
 Unit tests cho luồng Thêm nhân viên từ Menu chính (start.py).
 
-Chạy từ thư mục face_recognition_pipeline:
-    python -m unittest core/test_add_employee_flow.py -v
+Chạy từ thư mục gốc dự án (FACE-detection):
+    python -m pytest tests/test_add_employee_flow.py -v
 """
 
 import sys
@@ -81,7 +81,10 @@ class TestAddEmployeeFlow(unittest.TestCase):
             pipeline.recognizer = MagicMock()
 
             face = DetectedFace(bbox=np.array([10, 10, 100, 100]), landmarks=np.zeros((5, 2)), score=0.9)
-            pipeline.detector.detect_largest.return_value = face
+            # [FIX] pipeline giờ dùng detect() (yêu cầu đúng 1 mặt) thay vì detect_largest()
+            pipeline.detector.detect.return_value = [face]
+            # [ADD] MagicMock mặc định truthy → phải nói rõ "ID chưa tồn tại"
+            pipeline.store.employee_exists.return_value = False
             fe_ok = SimpleNamespace(embedding=np.ones(512, dtype=np.float32))
             pipeline.recognizer.extract_embedding.side_effect = [fe_ok] * valid_count + [None] * (5 - valid_count)
 
@@ -116,6 +119,7 @@ class TestAddEmployeeFlow(unittest.TestCase):
         pipeline.MIN_FACE_SCORE = 0.5
         pipeline.store = MagicMock()
         pipeline.store.add_multiple_embeddings.return_value = ["p1", "p2"]
+        pipeline.store.employee_exists.return_value = False  # [ADD] xem giải thích ở trên
         pipeline.detector = MagicMock()
         pipeline.recognizer = MagicMock()
 
@@ -123,7 +127,7 @@ class TestAddEmployeeFlow(unittest.TestCase):
         ok, _ = pipeline.register_employee("EMP_PRE", "Pre User", images=[], min_samples=2, embeddings=embs)
 
         self.assertTrue(ok)
-        pipeline.detector.detect_largest.assert_not_called()
+        pipeline.detector.detect.assert_not_called()
         pipeline.recognizer.extract_embedding.assert_not_called()
         pipeline.store.add_multiple_embeddings.assert_called_once()
 

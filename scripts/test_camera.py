@@ -64,7 +64,8 @@ logger.add(
     level="INFO",
 )
 logger.add(
-    "../logs/test_camera_{time:YYYY-MM-DD}.log",
+    # [FIX] "../logs" phụ thuộc CWD → dùng config.LOGS_DIR neo theo thư mục gốc dự án
+    str(Path(config.LOGS_DIR) / "test_camera_{time:YYYY-MM-DD}.log"),
     rotation="1 day",
     retention="7 days",
     level="DEBUG",
@@ -422,7 +423,8 @@ def run_camera(pipeline: FaceRecognitionPipeline, attendance_mode: str = "auto")
     stats = RecognitionStats(window_size=200)
     show_aligned = False
     show_detail  = True
-    screenshot_dir = Path("../logs/screenshots")
+    # [FIX] Tránh lưu ảnh chụp màn hình ra ngoài dự án khi chạy từ thư mục gốc
+    screenshot_dir = Path(config.LOGS_DIR) / "screenshots"
     screenshot_dir.mkdir(parents=True, exist_ok=True)
 
     window_name = "Face Recognition — SCRFD + ArcFace + Qdrant"
@@ -954,7 +956,8 @@ def parse_args():
     parser.add_argument(
         "--folder",
         type=str,
-        default="../data/test_images",
+        # [FIX] Đường dẫn mặc định neo theo thư mục gốc thay vì "../data" (phụ thuộc CWD)
+        default=str(Path(config.DATA_DIR) / "test_images"),
         help="Thư mục ảnh cho benchmark (mặc định: data/test_images)",
     )
     parser.add_argument(

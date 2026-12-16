@@ -24,11 +24,18 @@ Cấu trúc mỗi point trong Qdrant:
 import uuid
 from datetime import datetime, timezone
 from dataclasses import dataclass
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 import numpy as np
 from loguru import logger
 
 from core.config import config
+
+
+# [ADD] Lỗi riêng cho cấu hình collection không tương thích.
+# Lý do: trước đây khi gặp collection "lạ", code tự xóa sạch dữ liệu nhân viên.
+# Giờ ta dừng lại và báo lỗi rõ ràng để người dùng tự quyết định (backup, đổi tên...).
+class CollectionConfigError(RuntimeError):
+    """Collection Qdrant có cấu hình vector/model không khớp với cấu hình hiện tại."""
 
 
 @dataclass
@@ -55,8 +62,14 @@ class VectorStore:
     Khởi động lại server không mất dữ liệu.
     """
 
-    VECTOR_DIM = 512          # chiều embedding ArcFace
+    # [FIX] Lấy từ config thay vì hard-code 512 → đổi model có số chiều khác
+    # chỉ cần sửa .env, và mọi nơi kiểm tra dùng chung một giá trị.
+    VECTOR_DIM = config.EMBEDDING_DIM
     DISTANCE = "Cosine"       # metric tìm kiếm
+
+    # [ADD] Kích thước trang khi scroll. Trước đây dùng limit cố định (100/10000)
+    # nên khi dữ liệu lớn sẽ âm thầm bỏ sót point (đếm sai số nhân viên/mẫu).
+    SCROLL_PAGE = 256
 
     def __init__(self):
         self._client = None
@@ -117,49 +130,118 @@ class VectorStore:
 
     def _ensure_collection(self) -> None:
         """
-        Tạo collection mới nếu chưa tồn tại.
-        Nếu collection cũ bị lỗi cấu hình vector, xóa và tạo lại.
+        Tạo collection mới nếu chưa tồn tại; nếu đã tồn tại thì KIỂM TRA cấu hình.
+
+        [FIX] Phiên bản cũ gọi delete_collection() ở 2 chỗ:
+          - khi collection dùng named vectors
+          - trong `except Exception` → bất kỳ lỗi đọc nào (kể cả lỗi mạng
+            thoáng qua ở server mode) cũng XÓA SẠCH dữ liệu nhân viên.
+        Giờ: KHÔNG BAO GIỜ tự xóa. Kiểm tra đủ 3 điều kiện (unnamed vector,
+        size, distance) và model_version; sai thì raise CollectionConfigError
+        kèm hướng dẫn xử lý. Lỗi đọc khác được ném lên nguyên vẹn.
         """
         from qdrant_client.models import VectorParams, Distance
 
-        collections = [
-            c.name for c in self._client.get_collections().collections
-        ]
+        name = config.QDRANT_COLLECTION
+        collections = [c.name for c in self._client.get_collections().collections]
 
-        if config.QDRANT_COLLECTION in collections:
-            # Kiểm tra collection hiện tại có cấu hình vector đúng không
-            try:
-                info = self._client.get_collection(config.QDRANT_COLLECTION)
-                # Nếu collection dùng named vectors (dict) thay vì unnamed → xóa và tạo lại
-                vc = info.config.params.vectors
-                if isinstance(vc, dict):
-                    logger.warning(
-                        f"Collection '{config.QDRANT_COLLECTION}' dùng named vectors, "
-                        f"xóa và tạo lại với unnamed vectors..."
-                    )
-                    self._client.delete_collection(config.QDRANT_COLLECTION)
-                    collections = []  # trigger tạo mới bên dưới
-                else:
-                    count = self._client.count(config.QDRANT_COLLECTION).count
-                    logger.info(
-                        f"Collection '{config.QDRANT_COLLECTION}' đã tồn tại "
-                        f"({count} vectors)"
-                    )
-                    return
-            except Exception:
-                # Không đọc được config → xóa và tạo lại cho an toàn
-                self._client.delete_collection(config.QDRANT_COLLECTION)
-                collections = []
+        if name not in collections:
+            # Tạo collection mới với unnamed vector (size=EMBEDDING_DIM, cosine)
+            self._client.create_collection(
+                collection_name=name,
+                vectors_config=VectorParams(
+                    size=self.VECTOR_DIM,
+                    distance=Distance.COSINE,
+                ),
+            )
+            logger.info(f"Đã tạo collection: '{name}' (size={self.VECTOR_DIM}, cosine)")
+            return
 
-        # Tạo collection mới với unnamed vector (size=512, cosine)
-        self._client.create_collection(
-            collection_name=config.QDRANT_COLLECTION,
-            vectors_config=VectorParams(
-                size=self.VECTOR_DIM,
-                distance=Distance.COSINE,
-            ),
+        # [FIX] Không bọc try/except nuốt lỗi nữa: nếu đọc thất bại thì để lỗi nổi lên,
+        # thà không khởi động được còn hơn là xóa nhầm dữ liệu sinh trắc học.
+        info = self._client.get_collection(name)
+        self._validate_vector_params(info.config.params.vectors)
+        self._validate_model_version()
+
+        count = self._client.count(name).count
+        logger.info(f"Collection '{name}' đã tồn tại ({count} vectors) — cấu hình hợp lệ")
+
+    def _validate_vector_params(self, vc: Any) -> None:
+        """
+        [ADD] Kiểm tra cấu hình vector của collection có khớp size/distance không.
+        Trước đây chỉ kiểm tra "named vectors" → collection 128 chiều hoặc
+        dùng Euclid vẫn được chấp nhận, dẫn đến lỗi khi upsert/search sau này.
+        """
+        name = config.QDRANT_COLLECTION
+        hint = (
+            f"Hãy backup rồi xóa thủ công collection '{name}', hoặc đặt "
+            f"QDRANT_COLLECTION=<tên_mới> trong .env để dùng collection khác."
         )
-        logger.info(f"Đã tạo collection: '{config.QDRANT_COLLECTION}'")
+
+        if isinstance(vc, dict):
+            raise CollectionConfigError(
+                f"Collection '{name}' dùng named vectors {list(vc.keys())}, "
+                f"hệ thống cần unnamed vector. {hint}"
+            )
+
+        size = getattr(vc, "size", None)
+        if size != self.VECTOR_DIM:
+            raise CollectionConfigError(
+                f"Collection '{name}' có vector size={size}, cần {self.VECTOR_DIM}. {hint}"
+            )
+
+        distance = str(getattr(vc, "distance", ""))
+        # Distance là Enum (vd: Distance.COSINE / "Cosine") → so sánh không phân biệt hoa thường
+        if "cosine" not in distance.lower():
+            raise CollectionConfigError(
+                f"Collection '{name}' dùng distance={distance}, cần Cosine. {hint}"
+            )
+
+    def _validate_model_version(self) -> None:
+        """
+        [ADD] Kiểm tra vector đã lưu được sinh bởi cùng model với cấu hình hiện tại.
+        Lý do: embedding của buffalo_l và buffalo_s cùng 512 chiều nhưng KHÔNG cùng
+        không gian → trộn lẫn sẽ cho similarity vô nghĩa mà không hề báo lỗi.
+        Chỉ lấy 1 point mẫu (rẻ) vì mọi point đều được kiểm tra khi ghi.
+        """
+        points, _ = self._client.scroll(
+            collection_name=config.QDRANT_COLLECTION,
+            limit=1,
+            with_payload=True,
+            with_vectors=False,
+        )
+        if not points:
+            return  # collection rỗng → model nào cũng được
+
+        stored = (points[0].payload or {}).get("model_version")
+        if stored and stored != config.INSIGHTFACE_MODEL:
+            raise CollectionConfigError(
+                f"Collection '{config.QDRANT_COLLECTION}' chứa vector của model "
+                f"'{stored}', nhưng cấu hình hiện tại là '{config.INSIGHTFACE_MODEL}'. "
+                f"Không thể trộn embedding khác model. Hãy đặt "
+                f"QDRANT_COLLECTION=employees_{config.INSIGHTFACE_MODEL} trong .env "
+                f"và đăng ký lại, hoặc trả INSIGHTFACE_MODEL về '{stored}'."
+            )
+
+    def _validate_embedding(self, embedding: np.ndarray) -> np.ndarray:
+        """
+        [ADD] Kiểm tra 1 vector trước khi ghi vào Qdrant:
+          - đúng số chiều (tránh lỗi khó hiểu từ Qdrant / trộn vector lạ)
+          - không chứa NaN/Inf, không phải vector 0 (ảnh hỏng → embedding rác)
+          - L2-normalize lại cho chắc chắn để dot product == cosine ở mọi nơi.
+        """
+        vec = np.asarray(embedding, dtype=np.float32).reshape(-1)
+        if vec.shape[0] != self.VECTOR_DIM:
+            raise ValueError(
+                f"Embedding có {vec.shape[0]} chiều, cần {self.VECTOR_DIM} "
+                f"(model={config.INSIGHTFACE_MODEL})."
+            )
+        if not np.all(np.isfinite(vec)):
+            raise ValueError("Embedding chứa NaN/Inf, từ chối lưu.")
+        norm = float(np.linalg.norm(vec))
+        if norm < 1e-6:
+            raise ValueError("Embedding là vector 0, từ chối lưu.")
+        return vec / norm
 
     # ------------------------------------------------------------------
     # THÊM / XÓA / CẬP NHẬT
@@ -194,6 +276,9 @@ class VectorStore:
 
         from qdrant_client.models import PointStruct
 
+        # [ADD] Kiểm tra số chiều / NaN / chuẩn hóa trước khi ghi (xem _validate_embedding)
+        embedding = self._validate_embedding(embedding)
+
         point_id = str(uuid.uuid4())
 
         payload = {
@@ -201,11 +286,16 @@ class VectorStore:
             "full_name": full_name,
             "sample_index": sample_index,
             "model_version": config.INSIGHTFACE_MODEL,
+            # [ADD] Lưu kèm số chiều để truy vết/di chuyển dữ liệu khi đổi model
+            "embedding_dim": int(embedding.shape[0]),
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
 
         if extra_payload:
-            payload.update(extra_payload)
+            # [FIX] Không cho extra_payload ghi đè các trường lõi (employee_id,
+            # model_version...) → tránh làm hỏng kiểm tra model_version ở trên.
+            for k, v in extra_payload.items():
+                payload.setdefault(k, v)
 
         self._client.upsert(
             collection_name=config.QDRANT_COLLECTION,
@@ -231,11 +321,15 @@ class VectorStore:
         employee_id: str,
         full_name: str,
         embeddings: List[np.ndarray],
+        start_index: int = 0,
     ) -> List[str]:
         """
         Lưu nhiều mẫu embedding cho một nhân viên cùng lúc.
         Khuyến nghị đăng ký 3–5 mẫu: thẳng mặt, nghiêng trái, nghiêng phải,
         ngước lên, cúi xuống.
+
+        [ADD] start_index: khi THÊM mẫu cho nhân viên đã có, đánh số tiếp theo
+        thay vì lặp lại 0,1,2... (trước đây bị trùng sample_index).
 
         Returns:
             Danh sách point_id đã lưu.
@@ -243,7 +337,9 @@ class VectorStore:
         point_ids = []
         try:
             for i, emb in enumerate(embeddings):
-                pid = self.add_embedding(employee_id, full_name, emb, sample_index=i)
+                pid = self.add_embedding(
+                    employee_id, full_name, emb, sample_index=start_index + i
+                )
                 point_ids.append(pid)
         except Exception:
             for pid in point_ids:
@@ -364,21 +460,37 @@ class VectorStore:
         query_embedding: np.ndarray,
     ) -> Optional[SearchResult]:
         """
-        Trả về kết quả khớp tốt nhất duy nhất.
-
-        Logic:
-          1. Tìm top-k kết quả vượt ngưỡng.
-          2. Nếu không có → Unknown.
-          3. Nếu có nhiều nhân viên khác nhau trong top-k,
-             kiểm tra xem nhân viên đứng đầu có cách biệt rõ ràng không.
-             Nếu hai nhân viên có similarity quá gần nhau → từ chối (Unknown)
-             để tránh nhầm lẫn.
-          4. Trả về nhân viên có similarity cao nhất.
+        Trả về kết quả khớp tốt nhất duy nhất (None nếu Unknown/Ambiguous).
+        Giữ nguyên API cũ; logic thật nằm ở match_with_status().
         """
-        results = self.search(query_embedding, top_k=config.TOP_K)
+        best, _status = self.match_with_status(query_embedding)
+        return best
+
+    def match_with_status(
+        self,
+        query_embedding: np.ndarray,
+    ) -> Tuple[Optional[SearchResult], str]:
+        """
+        [ADD] Tìm kết quả khớp tốt nhất VÀ trả về luôn trạng thái
+        ("recognized" | "unknown" | "ambiguous") chỉ với MỘT truy vấn Qdrant.
+
+        Lý do tối ưu: trước đây pipeline gọi find_best_match() (1 query có ngưỡng),
+        nếu None lại gọi search() lần 2 không ngưỡng để phân biệt Unknown với
+        Ambiguous → mỗi khuôn mặt lạ tốn 2 query/frame. Giờ lấy top-k một lần
+        rồi lọc ngưỡng tại chỗ — kết quả giống hệt logic cũ, nhanh hơn.
+
+        Logic (không đổi so với bản cũ):
+          1. Lấy các ứng viên vượt ngưỡng SIMILARITY_THRESHOLD.
+          2. Không có → unknown.
+          3. Nếu người khác đứng ngay sau có gap < AMBIGUITY_GAP → ambiguous.
+          4. Ngược lại → recognized.
+        """
+        threshold = config.SIMILARITY_THRESHOLD
+        raw = self.search(query_embedding, top_k=config.TOP_K, score_threshold=0.0)
+        results = [r for r in raw if r.similarity >= threshold]
 
         if not results:
-            return None
+            return None, "unknown"
 
         best = results[0]
 
@@ -387,17 +499,18 @@ class VectorStore:
         for other in results[1:]:
             if other.employee_id != best.employee_id:
                 gap = best.similarity - other.similarity
-                if gap < 0.05:  # cách biệt dưới 5% → không đủ tin cậy
+                # [FIX] 0.05 hard-code → config.AMBIGUITY_GAP (chỉnh được qua .env)
+                if gap < config.AMBIGUITY_GAP:
                     logger.warning(
                         f"Kết quả không rõ ràng: "
                         f"{best.employee_id}({best.similarity:.3f}) vs "
                         f"{other.employee_id}({other.similarity:.3f}), "
                         f"gap={gap:.3f}"
                     )
-                    return None
+                    return None, "ambiguous"
                 break
 
-        return best
+        return best, "recognized"
 
     # ------------------------------------------------------------------
     # TRUY VẤN THÔNG TIN
@@ -410,8 +523,8 @@ class VectorStore:
 
         from qdrant_client.models import Filter, FieldCondition, MatchValue
 
-        results, _ = self._client.scroll(
-            collection_name=config.QDRANT_COLLECTION,
+        # [FIX] Phân trang qua _scroll_all thay vì limit=100 cố định.
+        results = self._scroll_all(
             scroll_filter=Filter(
                 must=[
                     FieldCondition(
@@ -420,15 +533,54 @@ class VectorStore:
                     )
                 ]
             ),
-            with_payload=True,
-            with_vectors=False,
-            limit=100,
         )
 
         return [
-            {"point_id": str(r.id), **r.payload}
+            {"point_id": str(r.id), **(r.payload or {})}
             for r in results
         ]
+
+    def employee_exists(self, employee_id: str) -> bool:
+        """
+        [ADD] Kiểm tra nhanh mã nhân viên đã có trong DB chưa.
+        Dùng cho kiểm tra trùng ID ở pipeline.register_employee (trước đây chỉ
+        có ở 1 chế độ CLI, chế độ batch/pipeline ghi đè âm thầm).
+        """
+        if not self._initialized:
+            self.initialize()
+
+        from qdrant_client.models import Filter, FieldCondition, MatchValue
+
+        points, _ = self._client.scroll(
+            collection_name=config.QDRANT_COLLECTION,
+            scroll_filter=Filter(
+                must=[FieldCondition(key="employee_id", match=MatchValue(value=employee_id))]
+            ),
+            limit=1,
+            with_payload=False,
+            with_vectors=False,
+        )
+        return len(points) > 0
+
+    def _scroll_all(self, scroll_filter: Any = None) -> List[Any]:
+        """
+        [ADD] Duyệt TOÀN BỘ point bằng phân trang (next_page_offset).
+        Thay cho scroll(limit=N) một lần — vốn cắt cụt dữ liệu khi vượt N.
+        """
+        out: List[Any] = []
+        offset = None
+        while True:
+            points, offset = self._client.scroll(
+                collection_name=config.QDRANT_COLLECTION,
+                scroll_filter=scroll_filter,
+                with_payload=True,
+                with_vectors=False,
+                limit=self.SCROLL_PAGE,
+                offset=offset,
+            )
+            out.extend(points)
+            if offset is None:
+                return out
 
     def get_all_employees(self) -> List[Dict[str, str]]:
         """
@@ -440,23 +592,20 @@ class VectorStore:
         if not self._initialized:
             self.initialize()
 
-        all_points, _ = self._client.scroll(
-            collection_name=config.QDRANT_COLLECTION,
-            with_payload=True,
-            with_vectors=False,
-            limit=10000,
-        )
+        # [FIX] Phân trang thay vì limit=10000 cố định.
+        all_points = self._scroll_all()
 
         # Gom nhóm theo employee_id
         employees: Dict[str, Dict] = {}
         for point in all_points:
-            eid = point.payload.get("employee_id")
+            payload = point.payload or {}
+            eid = payload.get("employee_id")
             if eid not in employees:
                 employees[eid] = {
                     "employee_id": eid,
-                    "full_name": point.payload.get("full_name", ""),
+                    "full_name": payload.get("full_name", ""),
                     "sample_count": 0,
-                    "model_version": point.payload.get("model_version", ""),
+                    "model_version": payload.get("model_version", ""),
                 }
             employees[eid]["sample_count"] += 1
 
