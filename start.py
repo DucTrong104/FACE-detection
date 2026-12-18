@@ -14,6 +14,7 @@ import sys
 import os
 import argparse
 import subprocess
+import tempfile
 
 # Thư mục chứa start.py (luôn đúng dù chạy từ đâu)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -118,6 +119,7 @@ def run_camera(mode: str = "auto"):
 
 def get_existing_employee_ids() -> set:
     """Lấy tập mã nhân viên đã đăng ký từ Qdrant."""
+    store = None
     try:
         from core.vector_store import VectorStore
         store = VectorStore()
@@ -125,6 +127,9 @@ def get_existing_employee_ids() -> set:
         return {str(e.get("employee_id", "")).strip() for e in store.get_all_employees()}
     except Exception:
         return set()
+    finally:
+        if store is not None:
+            store.close()
 
 
 def validate_employee_input(employee_id: str, full_name: str, existing_ids: set) -> tuple:
@@ -133,16 +138,6 @@ def validate_employee_input(employee_id: str, full_name: str, existing_ids: set)
     name = (full_name or "").strip()
     if not emp_id or not name:
         return False, "Vui lòng nhập đầy đủ Mã nhân viên và Họ và tên."
-    # [ADD] Kiểm tra định dạng ID bằng bộ quy tắc chung (core/validation.py).
-    # Trước đây GUI chấp nhận cả "EMP 01", "a/b"... → gây lỗi đường dẫn ảnh
-    # data/employees/<id> và không nhất quán với CLI/pipeline.
-    from core.validation import validate_employee_id, validate_full_name
-    ok, msg = validate_employee_id(emp_id)
-    if not ok:
-        return False, msg
-    ok, msg = validate_full_name(name)
-    if not ok:
-        return False, msg
     if emp_id in existing_ids:
         return False, f"Mã nhân viên '{emp_id}' đã tồn tại. Vui lòng nhập mã khác."
     return True, ""
@@ -159,12 +154,28 @@ def build_register_command(base_dir: str, employee_id: str, full_name: str) -> l
     ]
 
 
-def run_register_flow(cmd: list, runner=subprocess.run) -> tuple:
+def run_register_flow(cmd: list, runner=subprocess.run, error_file: str | None = None) -> tuple:
     """Chạy tiến trình đăng ký và trả về (thành_công, thông_báo)."""
     try:
-        proc = runner(cmd, check=False)
+        if error_file:
+            env = os.environ.copy()
+            env["OLPAI_REGISTER_ERROR_FILE"] = error_file
+            proc = runner(cmd, check=False, env=env)
+        else:
+            proc = runner(cmd, check=False)
+
         if proc.returncode == 0:
             return True, "Đăng ký nhân viên hoàn tất."
+
+        if error_file and os.path.exists(error_file):
+            try:
+                with open(error_file, "r", encoding="utf-8") as f:
+                    detail = f.read().strip()
+                if detail:
+                    return False, detail
+            except Exception:
+                pass
+
         return False, "Đăng ký nhân viên đã bị hủy hoặc không thành công."
     except Exception as exc:
         return False, f"Không thể khởi chạy đăng ký:\n{exc}"
@@ -230,16 +241,23 @@ def run_main_menu():
 
             dlg.destroy()
             root.withdraw()
+            err_fd, err_path = tempfile.mkstemp(prefix="olpai_reg_err_", suffix=".txt")
+            os.close(err_fd)
             try:
                 cmd = build_register_command(BASE_DIR, emp_id, name)
-                success, status_msg = run_register_flow(cmd)
+                success, status_msg = run_register_flow(cmd, error_file=err_path)
             finally:
+                try:
+                    if os.path.exists(err_path):
+                        os.remove(err_path)
+                except OSError:
+                    pass
                 root.deiconify()
 
             if success:
                 messagebox.showinfo("Thành công", status_msg, parent=root)
             else:
-                messagebox.showwarning("Thông báo", status_msg, parent=root)
+                messagebox.showerror("Lỗi đăng ký", status_msg, parent=root)
 
         btn_row = ttk.Frame(box)
         btn_row.grid(row=2, column=0, columnspan=2, pady=(16, 0))
