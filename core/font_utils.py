@@ -14,28 +14,42 @@ Cách dùng:
     frame = put_text_box_vi(frame, "Chào mừng!", (10, 50), size=22)
 """
 
+import unicodedata
 import cv2
 import numpy as np
 from pathlib import Path
 from typing import Tuple, Optional
 from loguru import logger
 
-# Thử các font hỗ trợ tiếng Việt theo thứ tự ưu tiên
+# Thử các font hỗ trợ tiếng Việt theo thứ tự ưu tiên (Windows & Linux)
 _FONT_CANDIDATES = [
     "C:/Windows/Fonts/arial.ttf",
     "C:/Windows/Fonts/calibri.ttf",
     "C:/Windows/Fonts/segoeui.ttf",
     "C:/Windows/Fonts/times.ttf",
-    # Linux fallback
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
 ]
 
-_font_cache: dict = {}   # cache theo size để tránh load lại
+_font_cache: dict = {}          # {size: font}
+_unicode_ttf_available: Optional[bool] = None
+
+
+def strip_vietnamese_diacritics(text: str) -> str:
+    """Chuyển chuỗi tiếng Việt có dấu sang ASCII không dấu an toàn khi thiếu font TTF."""
+    if not text:
+        return text
+    mapped = text.replace("đ", "d").replace("Đ", "D")
+    decomposed = unicodedata.normalize("NFKD", mapped)
+    ascii_only = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return ascii_only.encode("ascii", errors="replace").decode("ascii")
 
 
 def _get_font(size: int = 20):
-    """Load PIL font, cache theo size."""
+    """Load PIL font và cache theo size; ghi nhận xem font có hỗ trợ Unicode TTF không."""
+    global _unicode_ttf_available
     if size in _font_cache:
         return _font_cache[size]
 
@@ -45,16 +59,19 @@ def _get_font(size: int = 20):
             if Path(path).exists():
                 font = ImageFont.truetype(path, size)
                 _font_cache[size] = font
+                _unicode_ttf_available = True
                 return font
 
-        # Fallback: PIL default font (không hỗ trợ tiếng Việt nhưng không crash)
-        logger.warning("Không tìm thấy font TTF, dùng PIL default font")
+        if _unicode_ttf_available is not False:
+            logger.warning("Không tìm thấy font TTF hệ thống, dùng fallback không dấu để tránh lỗi hiển thị")
+        _unicode_ttf_available = False
         font = ImageFont.load_default()
         _font_cache[size] = font
         return font
 
     except Exception as e:
         logger.error(f"Lỗi load font: {e}")
+        _unicode_ttf_available = False
         return None
 
 
@@ -67,38 +84,54 @@ def put_text_vi(
     bold: bool = False,
 ) -> np.ndarray:
     """
-    Vẽ text tiếng Việt lên frame OpenCV.
-
-    Args:
-        frame : BGR numpy array từ OpenCV.
-        text  : Chuỗi Unicode, hỗ trợ tiếng Việt.
-        pos   : (x, y) góc trên trái của text.
-        size  : Cỡ chữ pixel.
-        color : Màu BGR.
-        bold  : Dùng font bold nếu có.
-
-    Returns:
-        Frame đã vẽ text (modify in-place và trả về).
+    Vẽ text tiếng Việt lên frame OpenCV (chỉ chuyển đổi vùng ROI chứa chữ).
+    Nếu hệ thống không có font TTF Unicode, tự động chuyển sang ASCII không dấu để không bao giờ crash.
     """
-    from PIL import Image, ImageDraw
-
-    font = _get_font(size)
-    if font is None:
-        # Fallback về cv2 nếu PIL lỗi
-        cv2.putText(frame, text, pos, cv2.FONT_HERSHEY_SIMPLEX,
-                    size / 30, color[::-1], 1, cv2.LINE_AA)
+    if not text:
         return frame
 
-    # Convert BGR → RGB cho Pillow
-    img_pil = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-    draw    = ImageDraw.Draw(img_pil)
+    font = _get_font(size)
+    render_text = text if _unicode_ttf_available else strip_vietnamese_diacritics(text)
 
-    # Pillow dùng màu RGB
+    if font is None or not _unicode_ttf_available:
+        # Dùng OpenCV trực tiếp với chuỗi ASCII không dấu và đúng thứ tự màu BGR
+        x_cv = max(0, int(pos[0]))
+        y_cv = max(size, int(pos[1]) + size)
+        cv2.putText(
+            frame,
+            render_text,
+            (x_cv, y_cv),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            max(0.4, size / 30.0),
+            color,
+            1,
+            cv2.LINE_AA,
+        )
+        return frame
+
+    from PIL import Image, ImageDraw
+
+    h_img, w_img = frame.shape[:2]
+    x, y = int(pos[0]), int(pos[1])
+    left, top, right, bottom = font.getbbox(render_text)
+    pad = 8
+
+    x1 = max(0, x + min(0, left) - pad)
+    y1 = max(0, y + min(0, top) - pad)
+    x2 = min(w_img, x + max(1, right) + pad)
+    y2 = min(h_img, y + max(1, bottom) + pad)
+
+    if x1 >= x2 or y1 >= y2:
+        return frame
+
+    roi = frame[y1:y2, x1:x2]
+    img_pil = Image.fromarray(cv2.cvtColor(roi, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(img_pil)
+
     rgb = (color[2], color[1], color[0])
-    draw.text(pos, text, font=font, fill=rgb)
+    draw.text((x - x1, y - y1), render_text, font=font, fill=rgb)
 
-    # Convert RGB → BGR cho OpenCV
-    frame[:] = cv2.cvtColor(np.array(img_pil), cv2.COLOR_RGB2BGR)
+    roi[:] = cv2.cvtColor(np.array(img_pil), cv2.COLOR_RGB2BGR)
     return frame
 
 
@@ -113,64 +146,46 @@ def put_text_box_vi(
     alpha: float = 0.75,
 ) -> np.ndarray:
     """
-    Vẽ text tiếng Việt có nền bán trong suốt.
-
-    Args:
-        frame      : BGR frame.
-        text       : Chuỗi Unicode.
-        pos        : (x, y) góc trên trái của box.
-        size       : Cỡ chữ.
-        text_color : Màu chữ BGR.
-        bg_color   : Màu nền BGR.
-        padding    : Khoảng cách chữ với viền box.
-        alpha      : Độ trong suốt nền (0=trong suốt, 1=đục).
-
-    Returns:
-        Frame đã vẽ.
+    Vẽ text tiếng Việt có nền bán trong suốt (đo kích thước trực tiếp từ font đã cache,
+    không cấp phát ảnh PIL phụ mỗi frame).
     """
-    from PIL import Image, ImageDraw
+    if not text:
+        return frame
 
-    font = _get_font(size)
-    if font is None:
-        return put_text_vi(frame, text, pos, size, text_color)
+    tw, th = measure_text(text, size=size)
+    tw = max(1, tw)
+    th = max(1, th)
 
-    # Tính kích thước text
-    dummy_img  = Image.new("RGB", (1, 1))
-    dummy_draw = ImageDraw.Draw(dummy_img)
-    bbox       = dummy_draw.textbbox((0, 0), text, font=font)
-    tw = bbox[2] - bbox[0]
-    th = bbox[3] - bbox[1]
-
-    x, y   = pos
-    x2, y2 = x + tw + padding * 2, y + th + padding * 2
-    h, w   = frame.shape[:2]
-
-    # Clamp trong frame
-    x2 = min(x2, w - 1)
-    y2 = min(y2, h - 1)
+    h, w = frame.shape[:2]
+    x = max(0, int(pos[0]))
+    y = max(0, int(pos[1]))
+    x2 = min(w, x + tw + padding * 2)
+    y2 = min(h, y + th + padding * 2)
 
     if x2 <= x or y2 <= y:
         return frame
 
-    # Vẽ nền bán trong suốt
-    roi     = frame[y:y2, x:x2].copy()
+    roi = frame[y:y2, x:x2].copy()
     overlay = roi.copy()
     overlay[:] = bg_color
     cv2.addWeighted(overlay, alpha, roi, 1 - alpha, 0, roi)
     frame[y:y2, x:x2] = roi
 
-    # Vẽ text lên trên
     put_text_vi(frame, text, (x + padding, y + padding), size, text_color)
     return frame
 
 
 def measure_text(text: str, size: int = 20) -> Tuple[int, int]:
-    """Trả về (width, height) của text ở cỡ chữ cho trước."""
-    from PIL import Image, ImageDraw
+    """Trả về (width, height) của text ở cỡ chữ cho trước từ font đã cache."""
+    if not text:
+        return 0, 0
     font = _get_font(size)
-    if font is None:
-        return len(text) * size // 2, size
+    render_text = text if _unicode_ttf_available else strip_vietnamese_diacritics(text)
+    if font is None or not _unicode_ttf_available:
+        (tw, th), _ = cv2.getTextSize(
+            render_text, cv2.FONT_HERSHEY_SIMPLEX, max(0.4, size / 30.0), 1
+        )
+        return tw, th
 
-    dummy = ImageDraw.Draw(Image.new("RGB", (1, 1)))
-    bbox  = dummy.textbbox((0, 0), text, font=font)
-    return bbox[2] - bbox[0], bbox[3] - bbox[1]
+    left, top, right, bottom = font.getbbox(render_text)
+    return right - left, bottom - top

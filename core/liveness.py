@@ -162,8 +162,6 @@ class LivenessChallenge:
 
         if challenge == ChallengeType.MOVE_CLOSER:
             base_h = self.initial_face_h or face_h
-            grew_enough = base_h > 0 and (face_h / base_h) >= 1.20
-            close_enough = frame_h > 0 and (face_h / frame_h) >= 0.35
-            return grew_enough or close_enough
+            return base_h > 0 and (face_h / base_h) >= 1.20
 
         return False

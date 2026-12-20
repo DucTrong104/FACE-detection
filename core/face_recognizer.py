@@ -135,11 +135,7 @@ class FaceRecognizer:
         try:
             from skimage import transform as trans
 
-            # [FIX] SimilarityTransform.from_estimate() chỉ có ở scikit-image mới
-            # (>=0.26). Ở bản cũ hơn sẽ ném AttributeError (KHÔNG phải ImportError)
-            # → bị except ở extract_embedding nuốt mất → MỌI embedding trả về None,
-            # đăng ký/nhận diện hỏng hoàn toàn mà chỉ thấy log lỗi chung chung.
-            # Giờ tự chọn API phù hợp với phiên bản đang cài.
+            # Hỗ trợ cả scikit-image >= 0.26 (from_estimate) lẫn các phiên bản cũ hơn (.estimate).
             src = np.asarray(landmarks, dtype=np.float32)
             if hasattr(trans.SimilarityTransform, "from_estimate"):
                 tform = trans.SimilarityTransform.from_estimate(src, self.ARCFACE_TEMPLATE)

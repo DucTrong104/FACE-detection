@@ -191,7 +191,11 @@ class TestRegistrationValidation(unittest.TestCase):
         p._initialized = True
         p.store = MagicMock()
         p.store.employee_exists.return_value = exists
-        p.store.get_employee_points.return_value = [{}, {}, {}]
+        p.store.get_employee_points.return_value = [
+            {"employee_uuid": "uuid-emp1", "full_name": "A"},
+            {"employee_uuid": "uuid-emp1", "full_name": "A"},
+            {"employee_uuid": "uuid-emp1", "full_name": "A"},
+        ]
         p.store.add_multiple_embeddings.return_value = ["p1"]
         p.detector = MagicMock()
         p.recognizer = MagicMock()

@@ -12,9 +12,11 @@ Luồng xử lý một frame:
   4. Pipeline                 → tổng hợp kết quả, trả về RecognitionResult
 """
 
+import shutil
 import time
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import List, Optional, Tuple
 import numpy as np
 import cv2
@@ -23,9 +25,42 @@ from loguru import logger
 from core.config import config
 from core.face_detector import FaceDetector, DetectedFace
 from core.face_recognizer import FaceRecognizer, FaceEmbedding
-from core.vector_store import VectorStore, SearchResult
-# [ADD] Dùng bộ kiểm tra chung (core/validation.py) → cùng quy tắc với GUI/CLI.
-from core.validation import validate_employee_id, validate_full_name
+from core.vector_store import VectorStore, SearchResult, acquire_registration_lock
+from core.validation import (
+    normalize_employee_id,
+    validate_employee_id,
+    validate_full_name,
+    validate_sample_count,
+)
+
+
+def delete_employee_images(employee_id: str, data_dir: Optional[str] = None) -> bool:
+    """
+    Xóa thư mục ảnh sinh trắc học thô `data/employees/<employee_id>` một cách an toàn.
+    Kiểm tra chặt chẽ định dạng mã nhân viên và phạm vi thư mục cha để ngăn path traversal.
+    Trả về True nếu đã xóa thư mục tồn tại, False nếu không có thư mục ảnh nào.
+    """
+    ok, err = validate_employee_id(employee_id)
+    if not ok:
+        raise ValueError(err)
+
+    norm_id = normalize_employee_id(employee_id)
+    employees_root = (Path(data_dir or config.DATA_DIR) / "employees").resolve()
+    if not employees_root.exists() or not employees_root.is_dir():
+        return False
+
+    removed = False
+    for entry in list(employees_root.iterdir()):
+        if not entry.is_dir() or entry.is_symlink():
+            continue
+        resolved = entry.resolve()
+        if resolved.parent != employees_root or resolved == employees_root:
+            continue
+        if normalize_employee_id(entry.name) == norm_id:
+            shutil.rmtree(resolved)
+            logger.info(f"Đã xóa thư mục ảnh thô của nhân viên {norm_id}: {resolved}")
+            removed = True
+    return removed
 
 
 # ------------------------------------------------------------------
@@ -135,8 +170,8 @@ class FaceRecognitionPipeline:
         pipeline.register_employee("EMP001", "Nguyen Van A", images)
     """
 
-    # Ngưỡng chất lượng khuôn mặt tối thiểu
-    MIN_FACE_SCORE = 0.6      # confidence score từ SCRFD
+    # Ngưỡng chất lượng khuôn mặt tối thiểu (dùng chung cho nhận diện và đăng ký)
+    MIN_FACE_SCORE = config.ENROLL_MIN_FACE_SCORE
     MIN_FACE_SIZE  = 60       # pixel, bỏ qua khuôn mặt quá nhỏ
 
     def __init__(self):
@@ -247,11 +282,7 @@ class FaceRecognitionPipeline:
                 processing_time_ms=(time.time() - t_start) * 1000,
             )
 
-        # Bước 3: Tìm kiếm trong Qdrant
-        # [FIX] Trước đây: find_best_match() rồi, nếu None, search() LẦN 2 để phân
-        # biệt Unknown/Ambiguous → 2 query Qdrant cho mỗi mặt lạ mỗi frame.
-        # Giờ match_with_status() trả về cả kết quả lẫn trạng thái chỉ với 1 query
-        # → giảm độ trễ, tăng FPS khi có nhiều người lạ trong khung hình.
+        # Bước 3: Tìm kiếm trong Qdrant (trả về cả kết quả lẫn trạng thái trong một truy vấn)
         match, status_str = self.store.match_with_status(face_embedding.embedding)
         status = {
             "recognized": RecognitionStatus.RECOGNIZED,
@@ -295,6 +326,13 @@ class FaceRecognitionPipeline:
     # ĐĂNG KÝ NHÂN VIÊN
     # ------------------------------------------------------------------
 
+    def _employee_exists_safe(self, employee_id: str) -> bool:
+        """Kiểm tra trùng mã nhân viên bao gồm cả các bản ghi legacy chưa chuẩn hóa hoa/thường."""
+        try:
+            return self.store.employee_exists(employee_id, include_unnormalized=True)
+        except TypeError:
+            return self.store.employee_exists(employee_id)
+
     def register_employee(
         self,
         employee_id: str,
@@ -303,18 +341,19 @@ class FaceRecognitionPipeline:
         min_samples: int = 1,
         embeddings: Optional[List[np.ndarray]] = None,
         allow_existing: bool = False,
+        replace_existing: bool = False,
     ) -> Tuple[bool, str]:
         """
-        Đăng ký nhân viên mới vào hệ thống.
+        Đăng ký nhân viên vào hệ thống với cơ chế kiểm tra trùng lặp nguyên tử (atomic).
 
         Args:
             employee_id: Mã nhân viên duy nhất, ví dụ "EMP001".
             full_name: Tên đầy đủ.
-            images: Danh sách ảnh BGR (tối thiểu 1, khuyến nghị 3-5).
-                    Mỗi ảnh nên chụp ở góc/ánh sáng khác nhau.
-            min_samples: Số mẫu tối thiểu để đăng ký thành công.
-            allow_existing: [ADD] True = cho phép THÊM mẫu vào mã đã tồn tại
-                    (CLI lựa chọn "Thêm mẫu"). Mặc định False → từ chối trùng ID.
+            images: Danh sách ảnh BGR (tối thiểu 1, khuyến nghị 3–5).
+            min_samples: Số mẫu hợp lệ tối thiểu để đăng ký thành công (>= 1).
+            embeddings: Danh sách embedding đã trích xuất sẵn (nếu có).
+            allow_existing: Cho phép nối thêm mẫu mới vào nhân viên đã tồn tại.
+            replace_existing: Thay thế toàn bộ mẫu cũ chỉ sau khi mẫu mới đã lưu thành công.
 
         Returns:
             (success: bool, message: str)
@@ -322,27 +361,29 @@ class FaceRecognitionPipeline:
         if not self._initialized:
             self.initialize()
 
-        # [ADD] Kiểm tra đầu vào NGAY TẠI pipeline (điểm vào chung của mọi chế độ).
-        # Trước đây chỉ CLI folder/camera kiểm tra trùng ID; batch mode và code gọi
-        # trực tiếp pipeline có thể ghi ID rỗng/sai định dạng hoặc trộn mẫu 2 người.
-        employee_id = (employee_id or "").strip()
-        full_name = (full_name or "").strip()
+        if allow_existing and replace_existing:
+            return False, "Không thể bật đồng thời allow_existing và replace_existing."
+
         ok, err = validate_employee_id(employee_id)
         if not ok:
             return False, err
+        employee_id = normalize_employee_id(employee_id)
+
+        full_name = (full_name or "").strip()
         ok, err = validate_full_name(full_name)
         if not ok:
             return False, err
 
-        existing_count = 0
-        if self.store.employee_exists(employee_id):
-            if not allow_existing:
-                return False, (
-                    f"Mã nhân viên '{employee_id}' đã tồn tại. "
-                    f"Hãy dùng mã khác, hoặc xóa/thêm mẫu qua scripts/register_employee.py."
-                )
-            # [ADD] Đánh số sample_index nối tiếp thay vì lặp lại từ 0
-            existing_count = len(self.store.get_employee_points(employee_id))
+        ok, err = validate_sample_count(min_samples)
+        if not ok:
+            return False, err
+
+        # Kiểm tra nhanh trước khi trích xuất embedding tốn tài nguyên
+        if not allow_existing and not replace_existing and self._employee_exists_safe(employee_id):
+            return False, (
+                f"Mã nhân viên '{employee_id}' đã tồn tại. "
+                f"Hãy dùng mã khác, hoặc xóa/thêm mẫu qua scripts/register_employee.py."
+            )
 
         if embeddings is not None:
             valid_embeddings = [e for e in embeddings if e is not None]
@@ -355,10 +396,6 @@ class FaceRecognitionPipeline:
             failed_images = 0
 
             for i, img in enumerate(images):
-                # [FIX] Trước đây dùng detect_largest() → nếu ảnh có 2 người, lặng lẽ lấy
-                # mặt to nhất → có thể đăng ký NHẦM người đứng gần camera hơn.
-                # Giờ yêu cầu đúng 1 khuôn mặt/ảnh, nhất quán với evaluator
-                # (evaluator cũng bỏ qua ảnh nhiều mặt).
                 faces = self.detector.detect(img, min_face_size=self.MIN_FACE_SIZE)
                 if len(faces) == 0:
                     logger.warning(f"Ảnh {i+1}: Không phát hiện khuôn mặt")
@@ -380,7 +417,6 @@ class FaceRecognitionPipeline:
                     failed_images += 1
                     continue
 
-                # Trích xuất embedding
                 fe = self.recognizer.extract_embedding(img, face)
                 if fe is None:
                     failed_images += 1
@@ -398,16 +434,129 @@ class FaceRecognitionPipeline:
             )
             return False, msg
 
-        # Lưu vào Qdrant (all-or-nothing: rollback nếu ghi dở dang)
+        # Kiểm tra trùng ID, nhất quán metadata, ghi mới, xóa cũ (nếu replace_existing) và hậu kiểm
+        rollback_incomplete = False
+        mutation_indeterminate = False
         try:
-            point_ids = self.store.add_multiple_embeddings(
-                employee_id=employee_id,
-                full_name=full_name,
-                embeddings=valid_embeddings,
-                start_index=existing_count,
-            )
+            with acquire_registration_lock():
+                exists_now = self._employee_exists_safe(employee_id)
+                if exists_now and not allow_existing and not replace_existing:
+                    return False, (
+                        f"Mã nhân viên '{employee_id}' đã tồn tại. "
+                        f"Hãy dùng mã khác, hoặc xóa/thêm mẫu qua scripts/register_employee.py."
+                    )
+
+                old_point_ids: List[str] = []
+                start_index = 0
+                employee_uuid: Optional[str] = None
+
+                if exists_now and (replace_existing or allow_existing):
+                    existing_points = self.store.get_employee_points(employee_id)
+                    if existing_points:
+                        present_uuids = {
+                            p.get("employee_uuid")
+                            for p in existing_points
+                            if p.get("employee_uuid")
+                        }
+                        missing_uuid = any(not p.get("employee_uuid") for p in existing_points)
+                        if len(present_uuids) > 1 or (present_uuids and missing_uuid):
+                            return False, (
+                                f"Dữ liệu employee_uuid của '{employee_id}' không đồng nhất "
+                                f"({sorted(present_uuids)}). Từ chối ghi để bảo vệ toàn vẹn dữ liệu."
+                            )
+                        if allow_existing and missing_uuid and not present_uuids:
+                            return False, (
+                                f"Nhân viên '{employee_id}' là dữ liệu legacy chưa có employee_uuid. "
+                                f"Cần migration trước khi thêm mẫu để tránh trộn UUID."
+                            )
+                        if allow_existing:
+                            existing_names = {
+                                (p.get("full_name") or "").strip()
+                                for p in existing_points
+                                if p.get("full_name") is not None
+                            }
+                            if len(existing_names) > 1:
+                                return False, (
+                                    f"Dữ liệu full_name của '{employee_id}' không đồng nhất "
+                                    f"({sorted(existing_names)}). Từ chối thêm mẫu."
+                                )
+                            if existing_names and full_name not in existing_names:
+                                return False, (
+                                    f"Tên '{full_name}' không khớp với tên hiện tại "
+                                    f"({sorted(existing_names)}) của mã '{employee_id}'."
+                                )
+                        employee_uuid = next(iter(present_uuids)) if present_uuids else None
+
+                    if replace_existing:
+                        old_point_ids = [
+                            p["point_id"] for p in existing_points if p.get("point_id")
+                        ]
+                    else:
+                        start_index = len(existing_points)
+
+                add_kwargs = {
+                    "employee_id": employee_id,
+                    "full_name": full_name,
+                    "embeddings": valid_embeddings,
+                    "start_index": start_index,
+                }
+                if isinstance(employee_uuid, str) and employee_uuid:
+                    add_kwargs["extra_payload"] = {"employee_uuid": employee_uuid}
+
+                point_ids = self.store.add_multiple_embeddings(**add_kwargs)
+
+                if replace_existing:
+                    try:
+                        if old_point_ids:
+                            mutation_indeterminate = True
+                            if hasattr(self.store, "delete_points"):
+                                self.store.delete_points(old_point_ids)
+                            else:
+                                for pid in old_point_ids:
+                                    self.store.delete_point(pid)
+
+                        # Hậu kiểm sau thay thế: không còn point cũ và tổng số vector khớp đúng số mẫu mới
+                        remaining_points = self.store.get_employee_points(employee_id)
+                        remaining_ids = {
+                            p["point_id"] for p in remaining_points if p.get("point_id")
+                        }
+                        leftover_old = remaining_ids.intersection(old_point_ids)
+                        expected_count = len(point_ids)
+
+                        if leftover_old or len(remaining_points) != expected_count or len(remaining_points) < min_samples:
+                            raise RuntimeError(
+                                f"Hậu kiểm sau thay thế thất bại cho '{employee_id}': "
+                                f"còn {len(remaining_points)} vector (kỳ vọng {expected_count}, tối thiểu {min_samples}), "
+                                f"point cũ còn sót={sorted(leftover_old)}"
+                            )
+                        mutation_indeterminate = False
+                    except Exception as replace_exc:
+                        logger.error(
+                            f"Lỗi ở bước xóa/hậu kiểm vector cũ của '{employee_id}': {replace_exc}. "
+                            f"Đang hoàn tác {len(point_ids)} vector mới..."
+                        )
+                        rollback_failures = []
+                        for pid in point_ids:
+                            try:
+                                if hasattr(self.store, "delete_point"):
+                                    self.store.delete_point(pid)
+                            except Exception as rb_exc:
+                                rollback_failures.append((pid, rb_exc))
+                        if rollback_failures:
+                            rollback_incomplete = True
+                            logger.critical(
+                                f"KHÔNG THỂ HOÀN TÁC HẾT vector mới cho '{employee_id}'! "
+                                f"Cần kiểm tra thủ công các point: {rollback_failures}"
+                            )
+                        raise
         except Exception as exc:
-            msg = f"Lỗi lưu dữ liệu vào Qdrant ({exc}). Đã hủy đăng ký, vui lòng thử lại từ đầu."
+            if rollback_incomplete or mutation_indeterminate:
+                msg = (
+                    f"CẢNH BÁO TRẠNG THÁI KHÔNG XÁC ĐỊNH / HOÀN TÁC CHƯA HOÀN TẤT "
+                    f"cho '{employee_id}' ({exc}). Cần kiểm tra lại dữ liệu Qdrant ngay."
+                )
+            else:
+                msg = f"Lỗi lưu dữ liệu vào Qdrant ({exc}). Đã hủy đăng ký, vui lòng thử lại từ đầu."
             logger.error(msg)
             return False, msg
 
@@ -425,13 +574,12 @@ class FaceRecognitionPipeline:
         full_name: str,
         folder_path: str,
         allow_existing: bool = False,
+        replace_existing: bool = False,
     ) -> Tuple[bool, str]:
         """
         Đăng ký nhân viên từ thư mục chứa ảnh.
-        Tự động đọc tất cả file .jpg, .jpeg, .png trong thư mục.
+        Tự động đọc tất cả file .jpg, .jpeg, .png, .bmp, .webp trong thư mục.
         """
-        from pathlib import Path
-
         folder = Path(folder_path)
         if not folder.exists():
             return False, f"Thư mục không tồn tại: {folder_path}"
@@ -456,10 +604,38 @@ class FaceRecognitionPipeline:
             f"từ {len(images)} ảnh trong {folder_path}"
         )
 
-        # [FIX] Truyền allow_existing xuống để CLI "Thêm mẫu" hoạt động với kiểm tra trùng ID mới
         return self.register_employee(
-            employee_id, full_name, images, allow_existing=allow_existing
+            employee_id,
+            full_name,
+            images,
+            allow_existing=allow_existing,
+            replace_existing=replace_existing,
         )
+
+    def delete_employee_data(
+        self,
+        employee_id: str,
+        data_dir: Optional[str] = None,
+    ) -> Tuple[int, bool]:
+        """
+        Xóa dữ liệu sinh trắc học của nhân viên (vector Qdrant + thư mục ảnh thô),
+        nhưng giữ nguyên lịch sử chấm công trong SQLite.
+
+        Returns:
+            (deleted_vector_count, deleted_image_dir)
+        """
+        if not self._initialized:
+            self.initialize()
+
+        ok, err = validate_employee_id(employee_id)
+        if not ok:
+            raise ValueError(err)
+        norm_id = normalize_employee_id(employee_id)
+
+        with acquire_registration_lock():
+            deleted_vectors = self.store.delete_employee(norm_id)
+            deleted_imgs = delete_employee_images(norm_id, data_dir=data_dir)
+        return deleted_vectors, deleted_imgs
 
     # ------------------------------------------------------------------
     # HIỂN THỊ KẾT QUẢ

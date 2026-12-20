@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.5.3-blue.svg" alt="Version">
+  <img src="https://img.shields.io/badge/version-1.6.0-blue.svg" alt="Version">
   <img src="https://img.shields.io/badge/Python-3.12-blue.svg" alt="Python">
   <img src="https://img.shields.io/badge/ONNX_Runtime-DirectML-green.svg" alt="ONNX Runtime">
   <img src="https://img.shields.io/badge/Platform-Windows-lightgrey.svg" alt="Platform">
@@ -681,6 +681,26 @@ The system should be tested under real operating conditions before production de
 - [x] Attendance cancellation on tracking loss or identity change.
 - [x] Unit tests for multi-face and attendance session logic.
 
+### Version 1.6.0 - Employee Management, Data Integrity and Testing Improvements
+
+- [x] Improved employee registration and replacement workflows.
+- [x] Added employee ID normalization and stricter validation.
+- [x] Improved duplicate employee detection.
+- [x] Added safer handling of partial vector write failures.
+- [x] Improved employee UUID consistency checks.
+- [x] Improved employee deletion and enrollment image cleanup.
+- [x] Improved attendance session handling and data validation.
+- [x] Expanded automated regression and fault-injection tests.
+- [x] Improved Vietnamese text rendering and camera UI handling.
+- [x] Improved error reporting for uncertain data states.
+
+**Testing status:**
+- 121 automated tests executed locally.
+- 118 passed and 3 failed (T1.4, T1.5 and T1.7).
+- Generation-based crash-safe replacement is not yet implemented.
+- Production-grade presentation attack detection is not implemented.
+- Authentication, RBAC and automated privacy controls remain future work.
+
 ### Future Development
 
 - [ ] Independent recognition benchmark and threshold calibration.
@@ -695,9 +715,9 @@ The system should be tested under real operating conditions before production de
 
 ## 16. Version
 
-**Current Version:** v1.5.1  
-**Release:** Multi-Face Recognition & Intent-Based Attendance  
-**Branch:** `feature/multiface-intent-attendance`  
+**Current Version:** v1.6.0
+**Release:** Employee Management, Data Integrity & Testing Improvements
+**Branch:** `main`
 **Repository:** https://github.com/DucTrong104/FACE-detection
 
 ---
