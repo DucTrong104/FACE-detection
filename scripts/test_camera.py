@@ -64,7 +64,6 @@ logger.add(
     level="INFO",
 )
 logger.add(
-    # [FIX] "../logs" phụ thuộc CWD → dùng config.LOGS_DIR neo theo thư mục gốc dự án
     str(Path(config.LOGS_DIR) / "test_camera_{time:YYYY-MM-DD}.log"),
     rotation="1 day",
     retention="7 days",
@@ -423,7 +422,6 @@ def run_camera(pipeline: FaceRecognitionPipeline, attendance_mode: str = "auto")
     stats = RecognitionStats(window_size=200)
     show_aligned = False
     show_detail  = True
-    # [FIX] Tránh lưu ảnh chụp màn hình ra ngoài dự án khi chạy từ thư mục gốc
     screenshot_dir = Path(config.LOGS_DIR) / "screenshots"
     screenshot_dir.mkdir(parents=True, exist_ok=True)
 
@@ -483,12 +481,11 @@ def run_camera(pipeline: FaceRecognitionPipeline, attendance_mode: str = "auto")
     selector = PriorityZoneSelector()
     session = IntentAttendanceSession(require_liveness=True)
     liveness = LivenessChallenge(timeout_sec=8.0)
-    notification = AttendanceNotification(duration_sec=3.0)
+    notification = AttendanceNotification(duration_sec=5.0)
     last_processed_seq = 0
     selected_face = None
     liveness_passed = False
     liveness_prompt = None
-    countdown_start: float | None = None
 
     try:
         while True:
@@ -535,7 +532,7 @@ def run_camera(pipeline: FaceRecognitionPipeline, attendance_mode: str = "auto")
             else:
                 display = base_frame
 
-            # --- Kiểm tra hết hạn thông báo 3 giây → reset phiên cho người tiếp theo ---
+            # --- Kiểm tra hết hạn thông báo 5 giây → reset phiên cho người tiếp theo ---
             if notification.clear_if_expired():
                 liveness.reset()
                 session.set_liveness_passed(None)
@@ -544,7 +541,6 @@ def run_camera(pipeline: FaceRecognitionPipeline, attendance_mode: str = "auto")
                 liveness_passed = False
                 liveness_prompt = None
                 selected_face = None
-                countdown_start = None
 
             # --- Chỉ cập nhật selection, tracking & liveness khi có kết quả AI mới và không đang hiện thông báo ---
             if frame_result_seq != last_processed_seq and not notification.is_active():
@@ -627,82 +623,91 @@ def run_camera(pipeline: FaceRecognitionPipeline, attendance_mode: str = "auto")
                         and session.state == SessionState.TRACKING
                     ):
                         if session.request_intent(attendance_mode):
-                            countdown_start = time.time()
+                            emp_name = session.pending_full_name or selected_face.full_name
+                            emp_id = session.pending_employee_id or selected_face.employee_id
+                            res = session.confirm(db)
                             logger.debug(
-                                f"PENDING_CONFIRM entered | emp={selected_face.employee_id} "
-                                f"| mode={attendance_mode} | countdown_started=3s"
+                                f"Immediate confirm after liveness | emp={emp_id} | mode={attendance_mode} "
+                                f"| action={res.get('action') if res else None}"
                             )
-
-            if session.state != SessionState.PENDING_CONFIRM:
-                countdown_start = None
+                            if res:
+                                notification.show_result(res, emp_name)
+                                if res.get("action") in ("check_in", "check_out") and emp_id:
+                                    _attendance_overlay[emp_id] = {
+                                        "result": res,
+                                        "name": emp_name,
+                                        "expire": time.time() + 5.0,
+                                    }
 
             if selected_face is not None:
                 sx1, sy1, sx2, sy2 = [int(v) for v in selected_face.detected_face.bbox]
                 cv2.rectangle(display, (sx1, sy1), (sx2, sy2), (0, 255, 255), 3)
 
-            # --- Đếm ngược 3 giây khi đang PENDING_CONFIRM ở chế độ check_in / check_out ---
-            if (
-                not notification.is_active()
-                and session.state == SessionState.PENDING_CONFIRM
-                and attendance_mode in ("check_in", "check_out")
-                and countdown_start is not None
-            ):
-                elapsed_cd = time.time() - countdown_start
-                rem = 3 - int(elapsed_cd)
-                if rem > 0:
-                    action_lbl = "CHECK_IN" if attendance_mode == "check_in" else "CHECK_OUT"
-                    status_line = f"[PENDING_CONFIRM] {action_lbl} {session.pending_full_name} sau {rem}s [N/ESC: Hủy]"
-                else:
-                    emp_name = session.pending_full_name or (selected_face.full_name if selected_face else "")
-                    emp_id = session.pending_employee_id or (selected_face.employee_id if selected_face else "")
-                    logger.debug(
-                        f"Countdown completed | emp={emp_id} | mode={attendance_mode}"
-                    )
-                    res = session.confirm(db)
-                    logger.debug(f"Countdown confirm result | action={res.get('action') if res else None}")
-                    countdown_start = None
-                    if res:
-                        notification.show_result(res, emp_name)
-                        if res.get("action") in ("check_in", "check_out") and emp_id:
-                            _attendance_overlay[emp_id] = {
-                                "result": res,
-                                "name": emp_name,
-                                "expire": time.time() + 3.0,
-                            }
-                    status_line = f"[{session.state.value}] {session.status_message}"
-            else:
-                status_line = (
-                    f"[{session.state.value}] {liveness_prompt}"
-                    if (selected_face is not None and not liveness_passed and liveness_prompt)
-                    else f"[{session.state.value}] {session.status_message}"
-                )
+            status_line = (
+                f"[{session.state.value}] {liveness_prompt}"
+                if (selected_face is not None and not liveness_passed and liveness_prompt)
+                else f"[{session.state.value}] {session.status_message}"
+            )
 
+            max_status_w = max(200, w_img - 48)
+            status_pad = 10
             if notification.is_active():
-                banner_color = (0, 220, 100) if notification.is_success else (0, 120, 255)
+                banner_color = (0, 230, 100) if notification.is_success else (0, 120, 255)
+                title_size = 30
+                tw_title, th_title = measure_text(notification.title, size=title_size)
+                while tw_title + status_pad * 2 > max_status_w and title_size > 16:
+                    title_size -= 2
+                    tw_title, th_title = measure_text(notification.title, size=title_size)
+
+                det_size = 24
+                tw_det, _ = measure_text(notification.detail, size=det_size)
+                while tw_det + status_pad * 2 > max_status_w and det_size > 14:
+                    det_size -= 2
+                    tw_det, _ = measure_text(notification.detail, size=det_size)
+
                 put_text_box_vi(
                     display,
                     notification.title,
-                    (max(20, w_img // 2 - 220), 60),
-                    size=26, text_color=banner_color, bg_color=(15, 15, 15),
+                    (max(20, (w_img - tw_title - status_pad * 2) // 2), 20),
+                    size=title_size,
+                    text_color=banner_color,
+                    bg_color=(15, 15, 15),
+                    padding=status_pad,
+                    alpha=0.82,
                 )
                 put_text_box_vi(
                     display,
                     notification.detail,
-                    (max(20, w_img // 2 - 260), 108),
-                    size=20, text_color=(245, 245, 245), bg_color=(15, 15, 15),
+                    (max(20, (w_img - tw_det - status_pad * 2) // 2), 20 + th_title + status_pad * 2 + 6),
+                    size=det_size,
+                    text_color=(245, 245, 245),
+                    bg_color=(15, 15, 15),
+                    padding=8,
+                    alpha=0.82,
                 )
-            guide_color = (
-                (0, 255, 255) if session.state == SessionState.PENDING_CONFIRM
-                else (0, 220, 255) if (selected_face is not None and not liveness_passed)
-                else (0, 255, 120) if session.state == SessionState.TRACKING
-                else (200, 200, 200)
-            )
-            put_text_box_vi(
-                display,
-                status_line,
-                (max(20, w_img // 2 - 280), h_img - 55),
-                size=20, text_color=guide_color, bg_color=(20, 20, 20),
-            )
+            else:
+                guide_color = (
+                    (0, 255, 255) if session.state == SessionState.PENDING_CONFIRM
+                    else (0, 220, 255) if (selected_face is not None and not liveness_passed)
+                    else (0, 255, 120) if session.state == SessionState.TRACKING
+                    else (200, 200, 200)
+                )
+                status_size = 30
+                tw_status, _ = measure_text(status_line, size=status_size)
+                while tw_status + status_pad * 2 > max_status_w and status_size > 16:
+                    status_size -= 2
+                    tw_status, _ = measure_text(status_line, size=status_size)
+                status_x = max(20, (w_img - tw_status - status_pad * 2) // 2)
+                put_text_box_vi(
+                    display,
+                    status_line,
+                    (status_x, 20),
+                    size=status_size,
+                    text_color=guide_color,
+                    bg_color=(15, 15, 15),
+                    padding=status_pad,
+                    alpha=0.82,
+                )
 
             # --- Vẽ overlay chấm công & thống kê ---
             draw_attendance_overlay(display)
@@ -956,7 +961,6 @@ def parse_args():
     parser.add_argument(
         "--folder",
         type=str,
-        # [FIX] Đường dẫn mặc định neo theo thư mục gốc thay vì "../data" (phụ thuộc CWD)
         default=str(Path(config.DATA_DIR) / "test_images"),
         help="Thư mục ảnh cho benchmark (mặc định: data/test_images)",
     )

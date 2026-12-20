@@ -1,5 +1,5 @@
 """
-[ADD] Chọn ngưỡng SIMILARITY_THRESHOLD có căn cứ (validation) và báo cáo trên tập test độc lập.
+Chọn ngưỡng SIMILARITY_THRESHOLD có căn cứ trên tập validation và báo cáo trên tập test độc lập.
 
 Lý do thêm file này:
   - Trước đây ngưỡng 0.5 được đặt tay trong config.py, không nối với kết quả ROC/EER.

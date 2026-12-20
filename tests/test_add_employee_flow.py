@@ -107,9 +107,11 @@ class TestAddEmployeeFlow(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             store.add_multiple_embeddings("EMP_NEW", "New User", embs)
 
-        # Chỉ xóa pt-1 và pt-2 đã tạo trong lần này, không chạm vào dữ liệu nhân viên khác
+        # Xóa pt-1, pt-2 và planned_pid của lần ghi thứ 3 (an toàn khi timeout sau ghi),
+        # không chạm vào dữ liệu nhân viên khác
         deleted_ids = [call.args[0] for call in store.delete_point.call_args_list]
-        self.assertEqual(deleted_ids, ["pt-1", "pt-2"])
+        self.assertEqual(deleted_ids[:2], ["pt-1", "pt-2"])
+        self.assertEqual(len(deleted_ids), 3)
 
     def test_precomputed_embeddings_reused_without_reextraction(self):
         from core.pipeline import FaceRecognitionPipeline

@@ -1,5 +1,5 @@
 """
-[ADD] Benchmark tốc độ (latency/FPS) cho các gói model InsightFace trên CPU/GPU.
+Benchmark tốc độ (latency/FPS) cho các gói model InsightFace trên CPU/GPU.
 
 Lý do thêm file này:
   - Hệ thống mới chỉ dùng buffalo_l mà chưa có số liệu giải thích lựa chọn.

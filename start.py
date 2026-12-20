@@ -3,11 +3,12 @@ Script khởi động nhanh — chạy file này để bắt đầu.
 Tự động kiểm tra môi trường trước khi chạy.
 
 Cách dùng:
-  python start.py               # camera nhận diện real-time
-  python start.py --visualize   # trực quan hóa pipeline vector
-  python start.py --register    # đăng ký nhân viên mới
-  python start.py --list        # xem danh sách đã đăng ký
-  python start.py --check       # kiểm tra môi trường
+  python start.py                  # mở menu chính (GUI)
+  python start.py --visualize      # trực quan hóa pipeline vector
+  python start.py --register       # đăng ký nhân viên mới
+  python start.py --list           # xem danh sách đã đăng ký
+  python start.py --delete EMP001  # xóa nhân viên theo mã
+  python start.py --check          # kiểm tra môi trường
 """
 
 import sys
@@ -74,18 +75,25 @@ def check_environment():
 
 def run_register():
     """Đăng ký nhân viên mới qua camera."""
-    employee_id = input("Nhập mã nhân viên (vd: EMP001): ").strip()
-    if not employee_id:
-        print("Mã nhân viên không được để trống")
-        sys.exit(1)
+    from core.validation import normalize_employee_id
 
+    raw_id = input("Nhập mã nhân viên (vd: EMP001): ").strip()
     full_name = input("Nhập tên đầy đủ: ").strip()
-    if not full_name:
-        print("Tên không được để trống")
+
+    try:
+        existing_ids = get_existing_employee_ids()
+    except Exception as exc:
+        print(f"Không thể kiểm tra danh sách nhân viên trong Qdrant: {exc}")
         sys.exit(1)
 
+    ok, msg = validate_employee_input(raw_id, full_name, existing_ids)
+    if not ok:
+        print(msg)
+        sys.exit(1)
+
+    employee_id = normalize_employee_id(raw_id)
     samples = input("Số ảnh cần chụp (mặc định 5): ").strip()
-    samples = int(samples) if samples.isdigit() else 5
+    samples = int(samples) if samples.isdigit() and int(samples) > 0 else 5
 
     print(f"\nChuẩn bị đăng ký: {full_name} ({employee_id}) — {samples} ảnh")
     print("Nhấn ENTER để bắt đầu...")
@@ -93,19 +101,30 @@ def run_register():
 
     # Chạy script đăng ký
     script = os.path.join(BASE_DIR, "scripts", "register_employee.py")
-    subprocess.run([
+    proc = subprocess.run([
         sys.executable, script,
         "--mode", "camera",
         "--id", employee_id,
         "--name", full_name,
         "--samples", str(samples),
-    ])
+    ], check=False)
+    if proc.returncode != 0:
+        print(f"Đăng ký thất bại hoặc đã bị hủy (mã thoát: {proc.returncode}).")
+        sys.exit(proc.returncode)
 
 
 def run_list():
     """Xem danh sách nhân viên đã đăng ký."""
     script = os.path.join(BASE_DIR, "scripts", "register_employee.py")
     subprocess.run([sys.executable, script, "--list"])
+
+
+def run_delete(employee_id: str):
+    """Xóa nhân viên qua CLI (dùng lại logic an toàn trong register_employee.py)."""
+    script = os.path.join(BASE_DIR, "scripts", "register_employee.py")
+    proc = subprocess.run([sys.executable, script, "--delete", "--id", employee_id], check=False)
+    if proc.returncode != 0:
+        sys.exit(proc.returncode)
 
 
 def run_camera(mode: str = "auto"):
@@ -118,38 +137,96 @@ def run_camera(mode: str = "auto"):
 
 
 def get_existing_employee_ids() -> set:
-    """Lấy tập mã nhân viên đã đăng ký từ Qdrant."""
-    store = None
+    """Lấy tập mã nhân viên đã đăng ký từ Qdrant (fail-closed: không nuốt lỗi)."""
+    from core.validation import normalize_employee_id
+
+    return {
+        normalize_employee_id(str(e.get("employee_id", "")))
+        for e in get_all_employees_list()
+        if str(e.get("employee_id", "")).strip()
+    }
+
+
+def get_all_employees_list() -> list:
+    """Lấy danh sách nhân viên từ Qdrant (fail-closed: để lỗi kết nối nổi lên caller)."""
+    from core.vector_store import VectorStore
+
+    store = VectorStore()
     try:
-        from core.vector_store import VectorStore
-        store = VectorStore()
         store.initialize()
-        return {str(e.get("employee_id", "")).strip() for e in store.get_all_employees()}
-    except Exception:
-        return set()
+        return list(store.get_all_employees())
     finally:
-        if store is not None:
+        store.close()
+
+
+def delete_employee_record(
+    employee_id: str,
+    store_factory=None,
+    image_deleter=None,
+    lock_factory=None,
+) -> tuple:
+    """
+    Xóa dữ liệu sinh trắc học của nhân viên (vector Qdrant + thư mục ảnh thô),
+    giữ nguyên lịch sử chấm công trong SQLite.
+
+    Returns:
+        (deleted_vector_count, deleted_image_dir)
+    """
+    from core.pipeline import delete_employee_images
+    from core.validation import normalize_employee_id, validate_employee_id
+    from core.vector_store import VectorStore, acquire_registration_lock
+
+    ok, err = validate_employee_id(employee_id)
+    if not ok:
+        raise ValueError(err)
+    norm_id = normalize_employee_id(employee_id)
+
+    make_store = store_factory or VectorStore
+    remove_images = image_deleter or delete_employee_images
+    make_lock = lock_factory or acquire_registration_lock
+
+    with make_lock():
+        store = make_store()
+        try:
+            store.initialize()
+            points = store.get_employee_points(norm_id)
+            deleted_vectors = store.delete_employee(norm_id) if points else 0
+        finally:
             store.close()
+        deleted_imgs = bool(remove_images(norm_id))
+
+    if deleted_vectors == 0 and not deleted_imgs:
+        raise LookupError(f"Không tìm thấy dữ liệu sinh trắc học của nhân viên '{norm_id}'.")
+    return deleted_vectors, deleted_imgs
 
 
 def validate_employee_input(employee_id: str, full_name: str, existing_ids: set) -> tuple:
     """Kiểm tra Mã nhân viên và Họ tên hợp lệ, không trùng lặp."""
-    emp_id = (employee_id or "").strip()
-    name = (full_name or "").strip()
-    if not emp_id or not name:
-        return False, "Vui lòng nhập đầy đủ Mã nhân viên và Họ và tên."
-    if emp_id in existing_ids:
+    from core.validation import normalize_employee_id, validate_employee_id, validate_full_name
+
+    ok_id, msg_id = validate_employee_id(employee_id)
+    if not ok_id:
+        return False, msg_id
+    ok_name, msg_name = validate_full_name(full_name)
+    if not ok_name:
+        return False, msg_name
+
+    emp_id = normalize_employee_id(employee_id)
+    normalized_existing = {normalize_employee_id(str(x)) for x in existing_ids}
+    if emp_id in normalized_existing:
         return False, f"Mã nhân viên '{emp_id}' đã tồn tại. Vui lòng nhập mã khác."
     return True, ""
 
 
 def build_register_command(base_dir: str, employee_id: str, full_name: str) -> list:
     """Tạo câu lệnh chạy register_employee.py ở chế độ camera."""
+    from core.validation import normalize_employee_id
+
     return [
         sys.executable,
         os.path.join(base_dir, "scripts", "register_employee.py"),
         "--mode", "camera",
-        "--id", employee_id.strip(),
+        "--id", normalize_employee_id(employee_id),
         "--name", full_name.strip(),
     ]
 
@@ -182,13 +259,13 @@ def run_register_flow(cmd: list, runner=subprocess.run, error_file: str | None =
 
 
 def run_main_menu():
-    """Hiển thị menu chính Tkinter với 4 chức năng chính."""
+    """Hiển thị menu chính Tkinter với các chức năng chính."""
     import tkinter as tk
     from tkinter import messagebox, ttk
 
     root = tk.Tk()
     root.title("OLPAI — Hệ thống Chấm công Khuôn mặt")
-    root.geometry("420x340")
+    root.geometry("420x400")
     root.resizable(False, False)
 
     frame = ttk.Frame(root, padding=20)
@@ -233,7 +310,15 @@ def run_main_menu():
         def _submit():
             emp_id = var_id.get().strip()
             name = var_name.get().strip()
-            existing = get_existing_employee_ids()
+            try:
+                existing = get_existing_employee_ids()
+            except Exception as exc:
+                messagebox.showerror(
+                    "Lỗi kết nối Qdrant",
+                    f"Không thể kiểm tra trùng mã nhân viên:\n{exc}",
+                    parent=dlg,
+                )
+                return
             ok, msg = validate_employee_input(emp_id, name, existing)
             if not ok:
                 messagebox.showerror("Thông tin không hợp lệ", msg, parent=dlg)
@@ -264,11 +349,117 @@ def run_main_menu():
         ttk.Button(btn_row, text="Xác nhận", command=_submit).pack(side=tk.LEFT, padx=8)
         ttk.Button(btn_row, text="Hủy", command=dlg.destroy).pack(side=tk.LEFT, padx=8)
 
+    def _open_delete_employee_dialog():
+        try:
+            employees = get_all_employees_list()
+        except Exception as exc:
+            messagebox.showerror(
+                "Lỗi kết nối Qdrant",
+                f"Không thể tải danh sách nhân viên:\n{exc}",
+                parent=root,
+            )
+            return
+
+        if not employees:
+            messagebox.showinfo("Thông báo", "Chưa có nhân viên nào được đăng ký.", parent=root)
+            return
+
+        employees.sort(key=lambda e: str(e.get("employee_id", "")))
+
+        dlg = tk.Toplevel(root)
+        dlg.title("Xóa nhân viên")
+        dlg.geometry("500x360")
+        dlg.minsize(420, 280)
+        dlg.transient(root)
+        dlg.grab_set()
+
+        box = ttk.Frame(dlg, padding=14)
+        box.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            box,
+            text="Chọn nhân viên cần xóa (lịch sử chấm công vẫn được giữ lại):",
+            font=("Segoe UI", 10),
+        ).pack(anchor="w", pady=(0, 8))
+
+        tree_frame = ttk.Frame(box)
+        tree_frame.pack(fill=tk.BOTH, expand=True)
+
+        cols = ("employee_id", "full_name", "sample_count")
+        tree = ttk.Treeview(tree_frame, columns=cols, show="headings", selectmode="browse")
+        tree.heading("employee_id", text="Mã NV")
+        tree.heading("full_name", text="Họ và tên")
+        tree.heading("sample_count", text="Số mẫu")
+        tree.column("employee_id", width=110, anchor="center")
+        tree.column("full_name", width=250, anchor="w")
+        tree.column("sample_count", width=80, anchor="center")
+
+        scrollbar = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=tree.yview)
+        tree.configure(yscrollcommand=scrollbar.set)
+        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        for emp in employees:
+            tree.insert(
+                "",
+                tk.END,
+                values=(
+                    emp.get("employee_id", ""),
+                    emp.get("full_name", ""),
+                    emp.get("sample_count", 0),
+                ),
+            )
+
+        def _confirm_delete():
+            selected = tree.selection()
+            if not selected:
+                messagebox.showwarning("Chưa chọn nhân viên", "Vui lòng chọn một nhân viên để xóa.", parent=dlg)
+                return
+
+            item_id = selected[0]
+            emp_id, full_name, sample_count = tree.item(item_id, "values")
+            ok_confirm = messagebox.askyesno(
+                "Xác nhận xóa",
+                f"Bạn có chắc chắn muốn xóa nhân viên:\n\n"
+                f"  • Mã NV: {emp_id}\n"
+                f"  • Họ tên: {full_name}\n"
+                f"  • Số mẫu: {sample_count}\n\n"
+                f"Vector khuôn mặt và thư mục ảnh đăng ký sẽ bị xóa.\n"
+                f"Lịch sử chấm công trong SQLite vẫn được giữ nguyên.",
+                parent=dlg,
+            )
+            if not ok_confirm:
+                return
+
+            try:
+                deleted_vectors, deleted_imgs = delete_employee_record(str(emp_id))
+            except Exception as exc:
+                messagebox.showerror("Lỗi xóa nhân viên", f"Không thể xóa '{emp_id}':\n{exc}", parent=dlg)
+                return
+
+            tree.delete(item_id)
+            detail = f"Đã xóa {deleted_vectors} vector"
+            if deleted_imgs:
+                detail += " và thư mục ảnh thô"
+            messagebox.showinfo(
+                "Thành công",
+                f"{detail} của {full_name} ({emp_id}).\nLịch sử chấm công được giữ nguyên.",
+                parent=dlg,
+            )
+            if not tree.get_children():
+                dlg.destroy()
+
+        btn_row = ttk.Frame(box)
+        btn_row.pack(fill=tk.X, pady=(12, 0))
+        ttk.Button(btn_row, text="Xóa nhân viên đã chọn", command=_confirm_delete).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(btn_row, text="Đóng", command=dlg.destroy).pack(side=tk.RIGHT)
+
     buttons = [
         ("1. Thêm nhân viên", _open_add_employee_dialog),
         ("2. Xem danh sách nhân viên", lambda: _launch([os.path.join(BASE_DIR, "scripts", "register_employee.py"), "--list"])),
-        ("3. Check In", lambda: _launch([os.path.join(BASE_DIR, "scripts", "test_camera.py"), "--mode", "check_in"])),
-        ("4. Check Out", lambda: _launch([os.path.join(BASE_DIR, "scripts", "test_camera.py"), "--mode", "check_out"])),
+        ("3. Xóa nhân viên", _open_delete_employee_dialog),
+        ("4. Check In", lambda: _launch([os.path.join(BASE_DIR, "scripts", "test_camera.py"), "--mode", "check_in"])),
+        ("5. Check Out", lambda: _launch([os.path.join(BASE_DIR, "scripts", "test_camera.py"), "--mode", "check_out"])),
     ]
 
     for label, action in buttons:
@@ -301,12 +492,14 @@ def main():
         description="Hệ thống nhận diện khuôn mặt",
         formatter_class=argparse.RawTextHelpFormatter,
     )
-    parser.add_argument("--register",   action="store_true", help="Đăng ký nhân viên mới qua camera")
-    parser.add_argument("--list",       action="store_true", help="Xem danh sách nhân viên đã đăng ký")
-    parser.add_argument("--check",      action="store_true", help="Chỉ kiểm tra môi trường")
-    parser.add_argument("--attendance", action="store_true", help="Xem bảng chấm công hôm nay (GMT+7)")
-    parser.add_argument("--dashboard",  action="store_true", help="Mở giao diện quản lý & xuất báo cáo chấm công")
-    parser.add_argument(
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument("--register",   action="store_true", help="Đăng ký nhân viên mới qua camera")
+    mode_group.add_argument("--list",       action="store_true", help="Xem danh sách nhân viên đã đăng ký")
+    mode_group.add_argument("--delete",     metavar="EMPLOYEE_ID", help="Xóa dữ liệu sinh trắc học của nhân viên theo mã")
+    mode_group.add_argument("--check",      action="store_true", help="Chỉ kiểm tra môi trường")
+    mode_group.add_argument("--attendance", action="store_true", help="Xem bảng chấm công hôm nay (GMT+7)")
+    mode_group.add_argument("--dashboard",  action="store_true", help="Mở giao diện quản lý & xuất báo cáo chấm công")
+    mode_group.add_argument(
         "--visualize", action="store_true",
         help=(
             "Trực quan hóa pipeline vector:\n"
@@ -328,10 +521,12 @@ def main():
         run_register()
     elif args.list:
         run_list()
+    elif args.delete:
+        run_delete(args.delete)
     elif args.attendance:
         run_attendance()
     elif args.dashboard:
-        subprocess.run([sys.executable, "scripts/admin_dashboard.py"])
+        subprocess.run([sys.executable, os.path.join(BASE_DIR, "scripts", "admin_dashboard.py")], check=False)
     elif args.visualize:
         print("Khởi động trực quan hóa pipeline vector...")
         print("Phím: Q=thoát  F=freeze  +/-=điều chỉnh ngưỡng  S=screenshot")

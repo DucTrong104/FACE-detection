@@ -21,19 +21,123 @@ Cấu trúc mỗi point trong Qdrant:
   }
 """
 
+import os
+import threading
+import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from dataclasses import dataclass
+from pathlib import Path
 from typing import List, Optional, Dict, Any, Tuple
 import numpy as np
 from loguru import logger
 
 from core.config import config
+from core.validation import normalize_employee_id
 
 
-# [ADD] Lỗi riêng cho cấu hình collection không tương thích.
-# Lý do: trước đây khi gặp collection "lạ", code tự xóa sạch dữ liệu nhân viên.
-# Giờ ta dừng lại và báo lỗi rõ ràng để người dùng tự quyết định (backup, đổi tên...).
+_PROCESS_REGISTRATION_LOCK = threading.RLock()
+_HELD_FILE_LOCK_DEPTH: Dict[str, int] = {}
+
+
+@contextmanager
+def acquire_registration_lock(
+    lock_dir: Optional[str] = None,
+    timeout_sec: float = 30.0,
+    poll_interval_sec: float = 0.05,
+):
+    """
+    Khóa đồng bộ đăng ký nhân viên ở cả mức luồng (RLock) và mức tiến trình (byte-range lock),
+    hỗ trợ gọi lồng nhau (re-entrant) an toàn trong cùng tiến trình trên Windows.
+
+    Lưu ý kỹ thuật trên Windows & Qdrant:
+      - `msvcrt.locking` khóa vùng byte [0, 1) theo từng file descriptor: nếu mở `fd` thứ hai
+        trong cùng tiến trình sẽ tự xung đột với `fd` đầu. Vì vậy bộ đếm `_HELD_FILE_LOCK_DEPTH`
+        (được bảo vệ bởi `_PROCESS_REGISTRATION_LOCK`) đảm bảo mỗi tiến trình chỉ giữ đúng 1 `fd`
+        vật lý tại một thời điểm và cho phép re-entrant an toàn.
+      - File được mở bằng `os.O_CREAT | os.O_RDWR` (không dùng append), đảm bảo kích thước >= 1 byte
+        và luôn `os.lseek(fd, 0, os.SEEK_SET)` về đúng byte 0 trước cả khi khóa lẫn mở khóa.
+      - Khi `QDRANT_MODE=local`, `QdrantClient(path=...)` vốn đã giữ khóa độc quyền trên
+        `qdrant_storage/.lock` trong suốt vòng đời client; khóa này bổ trợ cho đa luồng trong
+        cùng tiến trình, truy cập tuần tự giữa các tiến trình local, và đa tiến trình `QDRANT_MODE=server`.
+    """
+    target_dir = Path(lock_dir or config.DATA_DIR).resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = (target_dir / ".registration.lock").resolve()
+    lock_key = str(lock_path)
+
+    with _PROCESS_REGISTRATION_LOCK:
+        depth = _HELD_FILE_LOCK_DEPTH.get(lock_key, 0)
+        if depth > 0:
+            _HELD_FILE_LOCK_DEPTH[lock_key] = depth + 1
+            try:
+                yield
+            finally:
+                _HELD_FILE_LOCK_DEPTH[lock_key] = depth
+            return
+
+        flags = os.O_CREAT | os.O_RDWR
+        fd = os.open(lock_key, flags, 0o600)
+        locked = False
+        try:
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"0")
+
+            deadline = time.monotonic() + max(0.1, float(timeout_sec))
+            if os.name == "nt":
+                import msvcrt
+
+                while True:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    try:
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                        locked = True
+                        break
+                    except OSError as exc:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                f"Không thể lấy khóa đăng ký sau {timeout_sec:.1f}s ({lock_path}): {exc}"
+                            ) from exc
+                        time.sleep(poll_interval_sec)
+            else:
+                import fcntl
+
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked = True
+                        break
+                    except BlockingIOError as exc:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                f"Không thể lấy khóa đăng ký sau {timeout_sec:.1f}s ({lock_path}): {exc}"
+                            ) from exc
+                        time.sleep(poll_interval_sec)
+
+            _HELD_FILE_LOCK_DEPTH[lock_key] = 1
+            yield
+        finally:
+            _HELD_FILE_LOCK_DEPTH.pop(lock_key, None)
+            if locked:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError as exc:
+                    logger.warning(f"Không thể nhả khóa file đăng ký ({lock_path}): {exc}")
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 class CollectionConfigError(RuntimeError):
     """Collection Qdrant có cấu hình vector/model không khớp với cấu hình hiện tại."""
 
@@ -62,13 +166,8 @@ class VectorStore:
     Khởi động lại server không mất dữ liệu.
     """
 
-    # [FIX] Lấy từ config thay vì hard-code 512 → đổi model có số chiều khác
-    # chỉ cần sửa .env, và mọi nơi kiểm tra dùng chung một giá trị.
     VECTOR_DIM = config.EMBEDDING_DIM
     DISTANCE = "Cosine"       # metric tìm kiếm
-
-    # [ADD] Kích thước trang khi scroll. Trước đây dùng limit cố định (100/10000)
-    # nên khi dữ liệu lớn sẽ âm thầm bỏ sót point (đếm sai số nhân viên/mẫu).
     SCROLL_PAGE = 256
 
     def __init__(self):
@@ -130,15 +229,9 @@ class VectorStore:
 
     def _ensure_collection(self) -> None:
         """
-        Tạo collection mới nếu chưa tồn tại; nếu đã tồn tại thì KIỂM TRA cấu hình.
-
-        [FIX] Phiên bản cũ gọi delete_collection() ở 2 chỗ:
-          - khi collection dùng named vectors
-          - trong `except Exception` → bất kỳ lỗi đọc nào (kể cả lỗi mạng
-            thoáng qua ở server mode) cũng XÓA SẠCH dữ liệu nhân viên.
-        Giờ: KHÔNG BAO GIỜ tự xóa. Kiểm tra đủ 3 điều kiện (unnamed vector,
-        size, distance) và model_version; sai thì raise CollectionConfigError
-        kèm hướng dẫn xử lý. Lỗi đọc khác được ném lên nguyên vẹn.
+        Tạo collection mới nếu chưa tồn tại; nếu đã tồn tại thì kiểm tra cấu hình
+        (unnamed vector, kích thước chiều, khoảng cách Cosine và phiên bản model).
+        Không bao giờ tự động xóa collection hiện có khi không khớp cấu hình.
         """
         from qdrant_client.models import VectorParams, Distance
 
@@ -157,8 +250,6 @@ class VectorStore:
             logger.info(f"Đã tạo collection: '{name}' (size={self.VECTOR_DIM}, cosine)")
             return
 
-        # [FIX] Không bọc try/except nuốt lỗi nữa: nếu đọc thất bại thì để lỗi nổi lên,
-        # thà không khởi động được còn hơn là xóa nhầm dữ liệu sinh trắc học.
         info = self._client.get_collection(name)
         self._validate_vector_params(info.config.params.vectors)
         self._validate_model_version()
@@ -167,11 +258,7 @@ class VectorStore:
         logger.info(f"Collection '{name}' đã tồn tại ({count} vectors) — cấu hình hợp lệ")
 
     def _validate_vector_params(self, vc: Any) -> None:
-        """
-        [ADD] Kiểm tra cấu hình vector của collection có khớp size/distance không.
-        Trước đây chỉ kiểm tra "named vectors" → collection 128 chiều hoặc
-        dùng Euclid vẫn được chấp nhận, dẫn đến lỗi khi upsert/search sau này.
-        """
+        """Kiểm tra cấu hình vector của collection có khớp kích thước chiều và Cosine không."""
         name = config.QDRANT_COLLECTION
         hint = (
             f"Hãy backup rồi xóa thủ công collection '{name}', hoặc đặt "
@@ -198,12 +285,7 @@ class VectorStore:
             )
 
     def _validate_model_version(self) -> None:
-        """
-        [ADD] Kiểm tra vector đã lưu được sinh bởi cùng model với cấu hình hiện tại.
-        Lý do: embedding của buffalo_l và buffalo_s cùng 512 chiều nhưng KHÔNG cùng
-        không gian → trộn lẫn sẽ cho similarity vô nghĩa mà không hề báo lỗi.
-        Chỉ lấy 1 point mẫu (rẻ) vì mọi point đều được kiểm tra khi ghi.
-        """
+        """Kiểm tra vector đã lưu được sinh bởi cùng model với cấu hình hiện tại."""
         points, _ = self._client.scroll(
             collection_name=config.QDRANT_COLLECTION,
             limit=1,
@@ -225,10 +307,10 @@ class VectorStore:
 
     def _validate_embedding(self, embedding: np.ndarray) -> np.ndarray:
         """
-        [ADD] Kiểm tra 1 vector trước khi ghi vào Qdrant:
-          - đúng số chiều (tránh lỗi khó hiểu từ Qdrant / trộn vector lạ)
-          - không chứa NaN/Inf, không phải vector 0 (ảnh hỏng → embedding rác)
-          - L2-normalize lại cho chắc chắn để dot product == cosine ở mọi nơi.
+        Kiểm tra một vector trước khi ghi vào Qdrant:
+          - đúng số chiều cấu hình
+          - không chứa NaN/Inf, không phải vector 0
+          - chuẩn hóa L2 về độ dài đơn vị.
         """
         vec = np.asarray(embedding, dtype=np.float32).reshape(-1)
         if vec.shape[0] != self.VECTOR_DIM:
@@ -254,46 +336,30 @@ class VectorStore:
         embedding: np.ndarray,
         sample_index: int = 0,
         extra_payload: Optional[Dict[str, Any]] = None,
+        point_id: Optional[str] = None,
     ) -> str:
-        """
-        Lưu một vector embedding của nhân viên vào Qdrant.
-
-        Mỗi nhân viên có thể có nhiều mẫu (sample_index 0, 1, 2...).
-        Nhiều mẫu giúp tăng độ chính xác nhận diện ở các góc/ánh sáng khác nhau.
-
-        Args:
-            employee_id: Mã nhân viên, ví dụ "EMP001".
-            full_name: Tên đầy đủ.
-            embedding: Vector 512 chiều đã L2-normalize.
-            sample_index: Chỉ số mẫu nếu đăng ký nhiều ảnh cho một người.
-            extra_payload: Metadata thêm tùy chọn.
-
-        Returns:
-            point_id: UUID của point vừa thêm vào Qdrant.
-        """
+        """Lưu một vector embedding của nhân viên vào Qdrant."""
         if not self._initialized:
             self.initialize()
 
         from qdrant_client.models import PointStruct
 
-        # [ADD] Kiểm tra số chiều / NaN / chuẩn hóa trước khi ghi (xem _validate_embedding)
+        employee_id = normalize_employee_id(employee_id)
         embedding = self._validate_embedding(embedding)
 
-        point_id = str(uuid.uuid4())
+        point_id = point_id or str(uuid.uuid4())
 
         payload = {
             "employee_id": employee_id,
             "full_name": full_name,
             "sample_index": sample_index,
             "model_version": config.INSIGHTFACE_MODEL,
-            # [ADD] Lưu kèm số chiều để truy vết/di chuyển dữ liệu khi đổi model
             "embedding_dim": int(embedding.shape[0]),
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
 
         if extra_payload:
-            # [FIX] Không cho extra_payload ghi đè các trường lõi (employee_id,
-            # model_version...) → tránh làm hỏng kiểm tra model_version ở trên.
+            # Không cho extra_payload ghi đè các trường lõi (employee_id, model_version...).
             for k, v in extra_payload.items():
                 payload.setdefault(k, v)
 
@@ -322,31 +388,57 @@ class VectorStore:
         full_name: str,
         embeddings: List[np.ndarray],
         start_index: int = 0,
+        extra_payload: Optional[Dict[str, Any]] = None,
     ) -> List[str]:
         """
         Lưu nhiều mẫu embedding cho một nhân viên cùng lúc.
         Khuyến nghị đăng ký 3–5 mẫu: thẳng mặt, nghiêng trái, nghiêng phải,
         ngước lên, cúi xuống.
 
-        [ADD] start_index: khi THÊM mẫu cho nhân viên đã có, đánh số tiếp theo
-        thay vì lặp lại 0,1,2... (trước đây bị trùng sample_index).
+        Args:
+            start_index: Chỉ số bắt đầu khi thêm mẫu bổ sung cho nhân viên đã có.
+            extra_payload: Metadata dùng chung cho tất cả mẫu (vd: employee_uuid nội bộ).
 
         Returns:
             Danh sách point_id đã lưu.
         """
+        employee_id = normalize_employee_id(employee_id)
+        shared_payload = dict(extra_payload) if extra_payload else {}
+        shared_payload.setdefault("employee_uuid", str(uuid.uuid4()))
+
         point_ids = []
         try:
             for i, emb in enumerate(embeddings):
-                pid = self.add_embedding(
-                    employee_id, full_name, emb, sample_index=start_index + i
+                planned_pid = str(uuid.uuid4())
+                # Track planned_pid before upsert so rollback also cleans up if upsert
+                # persisted the point and then raised/timed out.
+                point_ids.append(planned_pid)
+                returned_pid = self.add_embedding(
+                    employee_id,
+                    full_name,
+                    emb,
+                    sample_index=start_index + i,
+                    extra_payload=shared_payload,
+                    point_id=planned_pid,
                 )
-                point_ids.append(pid)
-        except Exception:
+                if returned_pid != planned_pid:
+                    point_ids[-1] = returned_pid
+        except Exception as write_exc:
+            logger.error(
+                f"Lỗi khi ghi mẫu cho {employee_id} (đã thử ghi {len(point_ids)}/{len(embeddings)}): {write_exc}. "
+                f"Tiến hành hoàn tác..."
+            )
+            rollback_errors = []
             for pid in point_ids:
                 try:
                     self.delete_point(pid)
-                except Exception:
-                    pass
+                except Exception as rb_exc:
+                    rollback_errors.append((pid, rb_exc))
+            if rollback_errors:
+                logger.critical(
+                    f"Hoàn tác không hoàn toàn cho {employee_id}! "
+                    f"Các point chưa xóa được: {rollback_errors}"
+                )
             raise
 
         logger.info(
@@ -366,7 +458,7 @@ class VectorStore:
 
         from qdrant_client.models import Filter, FieldCondition, MatchValue
 
-        # Đếm trước khi xóa
+        employee_id = normalize_employee_id(employee_id)
         existing = self.get_employee_points(employee_id)
         count = len(existing)
 
@@ -388,6 +480,19 @@ class VectorStore:
 
         logger.info(f"Đã xóa {count} vector của nhân viên {employee_id}")
         return count
+
+    def delete_points(self, point_ids: List[str]) -> None:
+        """Xóa một danh sách point theo point_id trong một thao tác batch duy nhất."""
+        if not point_ids:
+            return
+        if not self._initialized:
+            self.initialize()
+
+        self._client.delete(
+            collection_name=config.QDRANT_COLLECTION,
+            points_selector=list(point_ids),
+        )
+        logger.debug(f"Đã xóa {len(point_ids)} points")
 
     def delete_point(self, point_id: str) -> None:
         """Xóa một point cụ thể theo point_id."""
@@ -471,19 +576,8 @@ class VectorStore:
         query_embedding: np.ndarray,
     ) -> Tuple[Optional[SearchResult], str]:
         """
-        [ADD] Tìm kết quả khớp tốt nhất VÀ trả về luôn trạng thái
-        ("recognized" | "unknown" | "ambiguous") chỉ với MỘT truy vấn Qdrant.
-
-        Lý do tối ưu: trước đây pipeline gọi find_best_match() (1 query có ngưỡng),
-        nếu None lại gọi search() lần 2 không ngưỡng để phân biệt Unknown với
-        Ambiguous → mỗi khuôn mặt lạ tốn 2 query/frame. Giờ lấy top-k một lần
-        rồi lọc ngưỡng tại chỗ — kết quả giống hệt logic cũ, nhanh hơn.
-
-        Logic (không đổi so với bản cũ):
-          1. Lấy các ứng viên vượt ngưỡng SIMILARITY_THRESHOLD.
-          2. Không có → unknown.
-          3. Nếu người khác đứng ngay sau có gap < AMBIGUITY_GAP → ambiguous.
-          4. Ngược lại → recognized.
+        Tìm kết quả khớp tốt nhất và trả về trạng thái
+        ("recognized" | "unknown" | "ambiguous") chỉ với một truy vấn Qdrant.
         """
         threshold = config.SIMILARITY_THRESHOLD
         raw = self.search(query_embedding, top_k=config.TOP_K, score_threshold=0.0)
@@ -494,12 +588,9 @@ class VectorStore:
 
         best = results[0]
 
-        # Kiểm tra cách biệt: nếu có nhân viên thứ 2 khác người
-        # và similarity gần với người đứng đầu → không chắc chắn
         for other in results[1:]:
             if other.employee_id != best.employee_id:
                 gap = best.similarity - other.similarity
-                # [FIX] 0.05 hard-code → config.AMBIGUITY_GAP (chỉnh được qua .env)
                 if gap < config.AMBIGUITY_GAP:
                     logger.warning(
                         f"Kết quả không rõ ràng: "
@@ -523,7 +614,7 @@ class VectorStore:
 
         from qdrant_client.models import Filter, FieldCondition, MatchValue
 
-        # [FIX] Phân trang qua _scroll_all thay vì limit=100 cố định.
+        employee_id = normalize_employee_id(employee_id)
         results = self._scroll_all(
             scroll_filter=Filter(
                 must=[
@@ -540,33 +631,35 @@ class VectorStore:
             for r in results
         ]
 
-    def employee_exists(self, employee_id: str) -> bool:
-        """
-        [ADD] Kiểm tra nhanh mã nhân viên đã có trong DB chưa.
-        Dùng cho kiểm tra trùng ID ở pipeline.register_employee (trước đây chỉ
-        có ở 1 chế độ CLI, chế độ batch/pipeline ghi đè âm thầm).
-        """
+    def employee_exists(self, employee_id: str, include_unnormalized: bool = False) -> bool:
+        """Kiểm tra mã nhân viên đã tồn tại trong Qdrant hay chưa."""
         if not self._initialized:
             self.initialize()
 
         from qdrant_client.models import Filter, FieldCondition, MatchValue
 
+        norm_id = normalize_employee_id(employee_id)
         points, _ = self._client.scroll(
             collection_name=config.QDRANT_COLLECTION,
             scroll_filter=Filter(
-                must=[FieldCondition(key="employee_id", match=MatchValue(value=employee_id))]
+                must=[FieldCondition(key="employee_id", match=MatchValue(value=norm_id))]
             ),
             limit=1,
             with_payload=False,
             with_vectors=False,
         )
-        return len(points) > 0
+        if points:
+            return True
+
+        if include_unnormalized:
+            for p in self._scroll_all():
+                raw_eid = (p.payload or {}).get("employee_id")
+                if raw_eid and normalize_employee_id(str(raw_eid)) == norm_id:
+                    return True
+        return False
 
     def _scroll_all(self, scroll_filter: Any = None) -> List[Any]:
-        """
-        [ADD] Duyệt TOÀN BỘ point bằng phân trang (next_page_offset).
-        Thay cho scroll(limit=N) một lần — vốn cắt cụt dữ liệu khi vượt N.
-        """
+        """Duyệt toàn bộ point bằng phân trang (next_page_offset)."""
         out: List[Any] = []
         offset = None
         while True:
@@ -592,7 +685,6 @@ class VectorStore:
         if not self._initialized:
             self.initialize()
 
-        # [FIX] Phân trang thay vì limit=10000 cố định.
         all_points = self._scroll_all()
 
         # Gom nhóm theo employee_id
@@ -628,6 +720,17 @@ class VectorStore:
             "points_count": info.points_count,
             "status": str(info.status),
         }
+
+    def close(self) -> None:
+        """Đóng kết nối Qdrant client an toàn (đặc biệt quan trọng ở local mode để nhả lock)."""
+        if self._client is not None:
+            try:
+                self._client.close()
+            except Exception as e:
+                logger.warning(f"Lỗi khi đóng Qdrant client: {e}")
+            finally:
+                self._client = None
+        self._initialized = False
 
     def __repr__(self) -> str:
         status = "connected" if self._initialized else "not connected"

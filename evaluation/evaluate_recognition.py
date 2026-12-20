@@ -95,9 +95,6 @@ def extract_dataset_embeddings(
                 stats["embedding_failed"] += 1
                 continue
 
-            # [FIX] Trước đây dùng face_emb.vector → AttributeError vì FaceEmbedding
-            # chỉ có thuộc tính .embedding. Sửa lại để evaluator chạy được và
-            # README không còn mâu thuẫn ("FAR/FRR/EER đã xong" nhưng thực tế crash).
             embeddings.append((person_id, img_path.name, face_emb.embedding))
             stats["valid_embeddings"] += 1
 

@@ -234,6 +234,27 @@ class AttendanceDB:
                                     "work_seconds" : 0,
                                 }
 
+                    stale_rows = conn.execute(
+                        "SELECT id, date FROM attendance "
+                        "WHERE employee_id=? AND date!=? AND (check_out IS NULL OR check_out='unknown')",
+                        (employee_id, today_vn)
+                    ).fetchall()
+                    if stale_rows:
+                        stale_dates = ", ".join(r["date"] for r in stale_rows)
+                        conn.execute(
+                            "UPDATE attendance "
+                            "SET check_out='23:59:59', work_seconds=0, "
+                            "    note=CASE WHEN note IS NULL OR note='' "
+                            "         THEN 'Tự động đóng do quên check-out ngày trước' "
+                            "         ELSE note || ' | Tự động đóng do quên check-out ngày trước' END "
+                            "WHERE employee_id=? AND date!=? AND (check_out IS NULL OR check_out='unknown')",
+                            (employee_id, today_vn)
+                        )
+                        logger.warning(
+                            f"Tự động đóng {len(stale_rows)} phiên chưa check-out từ ngày trước "
+                            f"cho {employee_id} (ngày: {stale_dates})"
+                        )
+
                     ci_str = now_vn.strftime("%H:%M:%S")
                     conn.execute(
                         "INSERT INTO attendance (employee_id, full_name, check_in, check_out, date) "
@@ -241,9 +262,12 @@ class AttendanceDB:
                         (employee_id, full_name, ci_str, today_vn)
                     )
                     logger.info(f"CHECK_IN  {full_name} ({employee_id}) lúc {ci_str}")
+                    msg = f"Vào làm: {ci_str}"
+                    if stale_rows:
+                        msg += " (đã đóng phiên quên check-out ngày trước)"
                     return {
                         "action"       : "check_in",
-                        "message"      : f"Vào làm: {ci_str}",
+                        "message"      : msg,
                         "date"         : today_vn,
                         "check_in_vn"  : ci_str,
                         "check_out_vn" : None,
