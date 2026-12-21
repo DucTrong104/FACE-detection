@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OLPAI v1.6.0 — Hệ thống Chấm công Khuôn mặt</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">O</div>
+        <div class="brand-text">
+          <div class="brand-title">OLPAI <span class="ver-chip">v1.6.0</span></div>
+          <div class="brand-subtitle">Face Attendance AI</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-tab="overview">
+          <span class="nav-icon">📊</span>
+          <span>Tổng quan</span>
+        </button>
+        <button class="nav-item" data-tab="attendance">
+          <span class="nav-icon">🕒</span>
+          <span>Bảng chấm công</span>
+        </button>
+        <button class="nav-item" data-tab="employees">
+          <span class="nav-icon">👥</span>
+          <span>Nhân viên</span>
+        </button>
+        <button class="nav-item" data-tab="system">
+          <span class="nav-icon">🧠</span>
+          <span>Hệ thống & v1.6.0</span>
+        </button>
+        <button class="nav-item" data-tab="logs">
+          <span class="nav-icon">📜</span>
+          <span>Nhật ký & Tài liệu</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-pill" id="sidebarStatus">
+          <span class="dot"></span>
+          <span id="sidebarStatusText">Đang kết nối...</span>
+        </div>
+        <div class="sidebar-meta">BTL CCLTAI · FACE-detection v1.6.0</div>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="pageTitle">Tổng quan hệ thống</h1>
+          <p class="topbar-sub" id="pageSubtitle">Theo dõi chấm công thời gian thực (GMT+7) và điều khiển nhận diện</p>
+        </div>
+        <div class="topbar-actions">
+          <span class="date-badge" id="todayBadge">--</span>
+          <button class="btn btn-outline" id="btnRefreshAll">↻ Làm mới</button>
+        </div>
+      </header>
+
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- TAB: OVERVIEW -->
+      <section class="tab-panel active" id="tab-overview">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Tổng NV đăng ký</div>
+            <div class="kpi-value" id="kpiTotalEmp">--</div>
+            <div class="kpi-foot" id="kpiVectors">Qdrant: -- vector</div>
+          </div>
+          <div class="kpi-card accent-blue">
+            <div class="kpi-label">Đã Check-in hôm nay</div>
+            <div class="kpi-value" id="kpiCheckedIn">--</div>
+            <div class="kpi-foot" id="kpiDateLabel">Ngày --</div>
+          </div>
+          <div class="kpi-card accent-amber">
+            <div class="kpi-label">Chưa Check-out</div>
+            <div class="kpi-value" id="kpiNotOut">--</div>
+            <div class="kpi-foot">Phiên đang mở</div>
+          </div>
+          <div class="kpi-card accent-green">
+            <div class="kpi-label">Đã Check-out</div>
+            <div class="kpi-value" id="kpiCheckedOut">--</div>
+            <div class="kpi-foot" id="kpiTotalRecords">Tổng lịch sử: --</div>
+          </div>
+        </div>
+
+        <div id="qdrantBanner" class="alert alert-warning hidden"></div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Điều khiển nhanh (Camera & Công cụ)</h2>
+            <span class="badge badge-info">Khởi chạy cục bộ</span>
+          </div>
+          <div class="action-grid">
+            <button class="action-tile tile-green" onclick="launchAction('check_in')">
+              <span class="tile-icon">✅</span>
+              <span class="tile-title">Check-In Camera</span>
+              <span class="tile-desc">Nhận diện & xác nhận vào ca</span>
+            </button>
+            <button class="action-tile tile-amber" onclick="launchAction('check_out')">
+              <span class="tile-icon">🚪</span>
+              <span class="tile-title">Check-Out Camera</span>
+              <span class="tile-desc">Nhận diện & kết thúc ca làm</span>
+            </button>
+            <button class="action-tile tile-blue" onclick="launchAction('camera_auto')">
+              <span class="tile-icon">🎥</span>
+              <span class="tile-title">Camera Auto</span>
+              <span class="tile-desc">Chế độ nhận diện tự động</span>
+            </button>
+            <button class="action-tile tile-purple" onclick="launchAction('visualize')">
+              <span class="tile-icon">📈</span>
+              <span class="tile-title">Visualize Vector 512-D</span>
+              <span class="tile-desc">Heatmap & biểu đồ similarity</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Chấm công gần đây</h2>
+              <button class="btn-link" onclick="switchTab('attendance')">Xem tất cả →</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Ngày</th>
+                    <th>Mã NV</th>
+                    <th>Họ tên</th>
+                    <th>Vào</th>
+                    <th>Ra</th>
+                    <th>Thời gian</th>
+                  </tr>
+                </thead>
+                <tbody id="recentAttendanceBody">
+                  <tr><td colspan="6" class="empty-cell">Đang tải dữ liệu...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Cấu hình AI đang chạy</h2>
+              <button class="btn-link" onclick="switchTab('system')">Chi tiết →</button>
+            </div>
+            <div class="info-list" id="overviewConfigList"></div>
+
+            <div class="divider"></div>
+            <div class="card-subheader">
+              <h3>Tiến trình đã khởi chạy</h3>
+              <button class="btn-link" onclick="refreshProcesses()">↻</button>
+            </div>
+            <div id="processList" class="process-list">
+              <div class="muted">Chưa có tiến trình nào được khởi chạy từ web.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: ATTENDANCE -->
+      <section class="tab-panel" id="tab-attendance">
+        <div class="card">
+          <div class="card-header">
+            <h2>Tìm kiếm & Lọc báo cáo chấm công</h2>
+            <button class="btn btn-primary" id="btnExportCsv">⬇ Xuất CSV (UTF-8 BOM)</button>
+          </div>
+          <form class="filter-bar" id="attendanceFilterForm">
+            <div class="field">
+              <label for="filterSearch">Tìm (Mã NV / Họ tên)</label>
+              <input id="filterSearch" type="text" placeholder="Ví dụ: EMP001 hoặc Nguyễn Văn A" />
+            </div>
+            <div class="field">
+              <label for="filterStart">Từ ngày</label>
+              <input id="filterStart" type="date" />
+            </div>
+            <div class="field">
+              <label for="filterEnd">Đến ngày</label>
+              <input id="filterEnd" type="date" />
+            </div>
+            <div class="filter-actions">
+              <button type="submit" class="btn btn-primary">Lọc</button>
+              <button type="button" class="btn btn-outline" id="btnFilterToday">Hôm nay</button>
+              <button type="button" class="btn btn-outline" id="btnFilterAll">Tất cả</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 id="attTableSummary">Danh sách bản ghi</h2>
+            <span class="muted" id="attStatsInline">--</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Ngày</th>
+                  <th>Mã NV</th>
+                  <th>Họ và tên</th>
+                  <th>Check-in (GMT+7)</th>
+                  <th>Check-out (GMT+7)</th>
+                  <th>Thời gian làm</th>
+                  <th>Ghi chú</th>
+                </tr>
+              </thead>
+              <tbody id="attendanceBody">
+                <tr><td colspan="7" class="empty-cell">Đang tải dữ liệu...</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="pagination">
+            <button class="btn btn-outline" id="btnPrevPage">◀ Trang trước</button>
+            <span id="pageInfo">Trang 1 / 1 (Tổng: 0)</span>
+            <button class="btn btn-outline" id="btnNextPage">Trang sau ▶</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: EMPLOYEES -->
+      <section class="tab-panel" id="tab-employees">
+        <div class="two-col emp-layout">
+          <div class="card">
+            <div class="card-header">
+              <h2>Thêm nhân viên mới (v1.6.0)</h2>
+            </div>
+            <form id="registerForm" class="stack-form">
+              <div class="field">
+                <label for="regId">Mã nhân viên</label>
+                <input id="regId" type="text" placeholder="vd: emp001 → EMP001" required />
+                <small class="hint">
+                  Tự động chuẩn hóa IN HOA · 1–32 ký tự (chữ, số, <code>-</code>, <code>_</code>) ·
+                  Không chứa <code>__</code> hoặc tên hệ thống Windows (<code>CON</code>, <code>PRN</code>, <code>COM*</code>...).
+                </small>
+                <small class="norm-preview" id="normIdPreview"></small>
+              </div>
+              <div class="field">
+                <label for="regName">Họ và tên</label>
+                <input id="regName" type="text" placeholder="vd: Nguyễn Văn A" required />
+              </div>
+              <div class="field">
+                <label for="regSamples">Số ảnh mẫu cần chụp (1–100)</label>
+                <input id="regSamples" type="number" min="1" max="100" value="5" />
+              </div>
+              <div id="regFeedback" class="form-feedback hidden"></div>
+              <div class="form-row">
+                <button type="button" class="btn btn-outline" id="btnValidateEmp">Kiểm tra hợp lệ</button>
+                <button type="submit" class="btn btn-primary">Mở Camera Đăng ký</button>
+              </div>
+            </form>
+            <div class="divider"></div>
+            <div class="muted" style="font-size:12px;">
+              <strong>Quy ước thư mục đăng ký hàng loạt (batch):</strong><br/>
+              <code>&lt;EMPLOYEE_ID&gt;__&lt;Ten_Nhan_Vien&gt;</code> (vd: <code>EMP001__Nguyen_Van_A</code>)
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Danh sách nhân viên đã đăng ký</h2>
+              <button class="btn btn-outline" id="btnReloadEmployees">↻ Tải lại</button>
+            </div>
+            <div id="empErrorBanner" class="alert alert-warning hidden"></div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Mã NV</th>
+                    <th>Họ và tên</th>
+                    <th>Số mẫu vector</th>
+                    <th>Model</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="employeesBody">
+                  <tr><td colspan="5" class="empty-cell">Đang tải...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: SYSTEM -->
+      <section class="tab-panel" id="tab-system">
+        <div class="card">
+          <div class="card-header">
+            <h2>Điểm mới trên bản v1.6.0</h2>
+            <span class="badge badge-green">PR #8 · Released</span>
+          </div>
+          <ul class="changelog-list" id="v160Highlights">
+            <li class="muted">Đang tải...</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Kiến trúc Pipeline nhận diện khuôn mặt</h2>
+            <span class="badge badge-info">OLPAI Modular CV Pipeline</span>
+          </div>
+          <div class="pipeline-flow">
+            <div class="pipe-step"><strong>1. Webcam</strong><span>Frame 1280×720</span></div>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-step"><strong>2. SCRFD-10GF</strong><span>Đa khuôn mặt + 5 landmarks</span></div>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-step"><strong>3. Alignment</strong><span>Chuẩn hóa 112×112</span></div>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-step"><strong>4. ArcFace</strong><span>Vector 512 chiều</span></div>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-step"><strong>5. Qdrant</strong><span>Cosine Similarity</span></div>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-step"><strong>6. Priority Zone</strong><span>Vùng trung tâm</span></div>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-step"><strong>7. Liveness</strong><span>Challenge-response</span></div>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-step highlight"><strong>8. SQLite DB</strong><span>CHECK_IN / CHECK_OUT</span></div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Thông số cấu hình (core/config.py)</h2>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Tham số</th>
+                    <th>Giá trị</th>
+                  </tr>
+                </thead>
+                <tbody id="systemConfigBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Model ONNX (buffalo_l)</h2>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>File model</th>
+                    <th>Dung lượng</th>
+                  </tr>
+                </thead>
+                <tbody id="modelsBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Cấu trúc mã nguồn dự án</h2>
+          </div>
+          <div class="modules-grid" id="modulesGrid"></div>
+        </div>
+      </section>
+
+      <!-- TAB: LOGS -->
+      <section class="tab-panel" id="tab-logs">
+        <div class="card">
+          <div class="card-header">
+            <h2>Nhật ký hệ thống (logs/)</h2>
+            <div class="inline-controls">
+              <select id="logFileSelect"></select>
+              <select id="logLinesSelect">
+                <option value="50">50 dòng cuối</option>
+                <option value="200" selected>200 dòng cuối</option>
+                <option value="500">500 dòng cuối</option>
+              </select>
+              <button class="btn btn-outline" id="btnReloadLog">↻ Tải lại</button>
+            </div>
+          </div>
+          <div class="muted log-meta" id="logMeta">--</div>
+          <pre class="log-viewer" id="logContent">Chọn file log để xem nội dung...</pre>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Tài liệu dự án (README.md — bản xem nhanh)</h2>
+          </div>
+          <pre class="readme-viewer" id="readmeContent">Đang tải README...</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
