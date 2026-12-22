@@ -41,6 +41,7 @@ import numpy as np
 from loguru import logger
 
 from core.pipeline import FaceRecognitionPipeline, RecognitionStatus, FrameResult
+from core.vector_store import VectorStoreUnavailableError
 from core.config import config
 from core.attendance_db import AttendanceDB
 from core.font_utils import put_text_vi, put_text_box_vi, measure_text
@@ -295,7 +296,7 @@ def draw_best_guess_labels(
                 top_k=1,
                 score_threshold=0.0,   # lấy tất cả, kể cả dưới ngưỡng
             )
-        except Exception:
+        except VectorStoreUnavailableError:
             continue
 
         if not candidates:
