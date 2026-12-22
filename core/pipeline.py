@@ -93,6 +93,36 @@ class RecognitionStatus(Enum):
     ERROR                   = "error"                    # lỗi kỹ thuật
 
 
+class RegistrationStatus(str, Enum):
+    """Trạng thái kết quả có cấu trúc cho nghiệp vụ đăng ký / thay thế nhân viên."""
+
+    FAILED_NOT_ACTIVATED = "failed_not_activated"
+    ACTIVATED_GC_INCOMPLETE = "activated_gc_incomplete"
+    ACTIVATED = "activated"
+    INDETERMINATE = "indeterminate"
+
+
+@dataclass
+class RegistrationOutcome:
+    """Kết quả có cấu trúc khi đăng ký hoặc thay thế nhân viên."""
+
+    status: RegistrationStatus
+    ok: bool
+    message: str
+    employee_id: str = ""
+    active_generation: Optional[str] = None
+    retired_generations: List[str] = field(default_factory=list)
+    error: Optional[str] = None
+    warning: Optional[str] = None
+
+    @property
+    def is_activated(self) -> bool:
+        return self.status in (
+            RegistrationStatus.ACTIVATED,
+            RegistrationStatus.ACTIVATED_GC_INCOMPLETE,
+        )
+
+
 @dataclass
 class RecognitionResult:
     """Kết quả nhận diện cho một khuôn mặt trong frame."""
@@ -420,6 +450,7 @@ class FaceRecognitionPipeline:
         Returns:
             (success: bool, message: str)
         """
+        self._last_registration_outcome = None
         if not self._initialized:
             self.initialize()
 
@@ -757,18 +788,42 @@ class FaceRecognitionPipeline:
                                 f"GC thế hệ cũ của '{employee_id}' chưa hoàn tất ({gc_exc}); "
                                 f"thế hệ mới '{gen_id}' vẫn đang hoạt động an toàn."
                             )
-                            return False, (
+                            msg = (
                                 f"Đã kích hoạt thế hệ mới cho '{employee_id}', nhưng dọn dẹp thế hệ cũ "
                                 f"chưa hoàn tất ({gc_exc})."
                             )
+                            self._last_registration_outcome = RegistrationOutcome(
+                                status=RegistrationStatus.ACTIVATED_GC_INCOMPLETE,
+                                ok=False,
+                                message=msg,
+                                employee_id=employee_id,
+                                active_generation=gen_id,
+                                retired_generations=list(new_retired),
+                                warning=str(gc_exc),
+                            )
+                            return False, msg
         except Exception as exc:
             if rollback_incomplete or mutation_indeterminate:
                 msg = (
                     f"CẢNH BÁO TRẠNG THÁI KHÔNG XÁC ĐỊNH / HOÀN TÁC CHƯA HOÀN TẤT "
                     f"cho '{employee_id}' ({exc}). Cần kiểm tra lại dữ liệu Qdrant ngay."
                 )
+                self._last_registration_outcome = RegistrationOutcome(
+                    status=RegistrationStatus.INDETERMINATE,
+                    ok=False,
+                    message=msg,
+                    employee_id=employee_id,
+                    error=str(exc),
+                )
             else:
                 msg = f"Lỗi lưu dữ liệu vào Qdrant ({exc}). Đã hủy đăng ký, vui lòng thử lại từ đầu."
+                self._last_registration_outcome = RegistrationOutcome(
+                    status=RegistrationStatus.FAILED_NOT_ACTIVATED,
+                    ok=False,
+                    message=msg,
+                    employee_id=employee_id,
+                    error=str(exc),
+                )
             logger.error(msg)
             return False, msg
 
@@ -778,7 +833,56 @@ class FaceRecognitionPipeline:
             + (f", {failed_images} ảnh bị bỏ qua" if failed_images else "")
         )
         logger.success(msg)
+        self._last_registration_outcome = RegistrationOutcome(
+            status=RegistrationStatus.ACTIVATED,
+            ok=True,
+            message=msg,
+            employee_id=employee_id,
+            active_generation=locals().get("gen_id"),
+        )
         return True, msg
+
+    def register_employee_structured(
+        self,
+        employee_id: str,
+        full_name: str,
+        images: List[np.ndarray],
+        min_samples: int = 1,
+        embeddings: Optional[List[np.ndarray]] = None,
+        allow_existing: bool = False,
+        replace_existing: bool = False,
+    ) -> RegistrationOutcome:
+        """
+        Đăng ký / thay thế nhân viên và trả về RegistrationOutcome có cấu trúc.
+        """
+        self._last_registration_outcome = None
+        ok, msg = self.register_employee(
+            employee_id=employee_id,
+            full_name=full_name,
+            images=images,
+            min_samples=min_samples,
+            embeddings=embeddings,
+            allow_existing=allow_existing,
+            replace_existing=replace_existing,
+        )
+        outcome = getattr(self, "_last_registration_outcome", None)
+        if isinstance(outcome, RegistrationOutcome):
+            return outcome
+        norm_id = normalize_employee_id(employee_id) if isinstance(employee_id, str) else ""
+        if ok:
+            return RegistrationOutcome(
+                status=RegistrationStatus.ACTIVATED,
+                ok=True,
+                message=msg,
+                employee_id=norm_id,
+            )
+        return RegistrationOutcome(
+            status=RegistrationStatus.FAILED_NOT_ACTIVATED,
+            ok=False,
+            message=msg,
+            employee_id=norm_id,
+            error=msg,
+        )
 
     def register_from_folder(
         self,

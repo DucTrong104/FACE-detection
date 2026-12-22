@@ -292,17 +292,23 @@ class VectorStore:
                 logger.info(f"Qdrant chạy ở chế độ LOCAL → {storage_path}")
 
             else:
-                # Kết nối server (Docker)
-                self._client = QdrantClient(
-                    host=config.QDRANT_HOST,
-                    port=config.QDRANT_PORT,
-                    timeout=10,
-                )
-                self._client.get_collections()  # test kết nối
-                logger.info(
-                    f"Qdrant kết nối SERVER tại "
-                    f"{config.QDRANT_HOST}:{config.QDRANT_PORT}"
-                )
+                # Kết nối server (Docker / Qdrant Server)
+                timeout = getattr(config, "QDRANT_TIMEOUT", 10.0)
+                api_key = getattr(config, "QDRANT_API_KEY", None)
+                url = getattr(config, "QDRANT_URL", "")
+                if url:
+                    self._client = QdrantClient(url=url, api_key=api_key, timeout=timeout)
+                    endpoint_label = url
+                else:
+                    self._client = QdrantClient(
+                        host=config.QDRANT_HOST,
+                        port=config.QDRANT_PORT,
+                        api_key=api_key,
+                        timeout=timeout,
+                    )
+                    endpoint_label = f"{config.QDRANT_HOST}:{config.QDRANT_PORT}"
+                self._client.get_collections()  # kiểm tra kết nối khi startup
+                logger.info(f"Qdrant kết nối SERVER tại {endpoint_label}")
 
             logger.success(f"Qdrant sẵn sàng (mode={mode})")
 
@@ -312,8 +318,9 @@ class VectorStore:
 
         except Exception as e:
             logger.error(f"Không thể khởi tạo Qdrant: {e}")
-            if config.QDRANT_MODE == "server":
-                logger.info("Server mode: hãy chạy docker run -p 6333:6333 qdrant/qdrant")
+            if config.QDRANT_MODE.lower() == "server":
+                logger.info("Server mode: hãy chạy docker compose up -d qdrant")
+                raise VectorStoreUnavailableError(f"Qdrant server không khả dụng: {e}") from e
             raise
 
     def _meta_collection_name(self) -> str:

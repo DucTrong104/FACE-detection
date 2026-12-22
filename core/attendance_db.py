@@ -30,6 +30,8 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 from loguru import logger
 
+from core.config import config
+
 # GMT+7
 TZ_VN = timezone(timedelta(hours=7))
 
@@ -37,11 +39,8 @@ TZ_VN = timezone(timedelta(hours=7))
 COOLDOWN_SEC = 300
 MIN_INTERVAL_SEC = COOLDOWN_SEC
 
-# Đường dẫn mặc định
-_DEFAULT_DB = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "..", "data", "attendance.db"
-)
+# Đường dẫn mặc định (quản lý tập trung qua config.SQLITE_DB_PATH)
+_DEFAULT_DB = config.SQLITE_DB_PATH
 
 
 def _now_utc() -> datetime:

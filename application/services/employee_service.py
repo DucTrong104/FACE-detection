@@ -6,6 +6,7 @@ import numpy as np
 
 from application.resources.resource_container import ResourceContainer
 from application.services.models import EmployeeSummary, ServiceResult
+from core.pipeline import RegistrationOutcome, RegistrationStatus
 from core.validation import (
     normalize_employee_id,
     validate_employee_id,
@@ -88,21 +89,50 @@ class EmployeeService:
     ) -> ServiceResult[Dict[str, Any]]:
         try:
             with self._res.qdrant_lock:
-                ok, msg = self._res.pipeline.register_employee(
-                    employee_id=employee_id,
-                    full_name=full_name,
-                    images=images,
-                    min_samples=min_samples,
-                    embeddings=embeddings,
-                    allow_existing=allow_existing,
-                    replace_existing=replace_existing,
+                pipeline = self._res.pipeline
+                if hasattr(pipeline, "register_employee_structured"):
+                    outcome: RegistrationOutcome = pipeline.register_employee_structured(
+                        employee_id=employee_id,
+                        full_name=full_name,
+                        images=images,
+                        min_samples=min_samples,
+                        embeddings=embeddings,
+                        allow_existing=allow_existing,
+                        replace_existing=replace_existing,
+                    )
+                else:
+                    ok, msg = pipeline.register_employee(
+                        employee_id=employee_id,
+                        full_name=full_name,
+                        images=images,
+                        min_samples=min_samples,
+                        embeddings=embeddings,
+                        allow_existing=allow_existing,
+                        replace_existing=replace_existing,
+                    )
+                    outcome = RegistrationOutcome(
+                        status=RegistrationStatus.ACTIVATED if ok else RegistrationStatus.FAILED_NOT_ACTIVATED,
+                        ok=ok,
+                        message=msg,
+                        employee_id=normalize_employee_id(employee_id),
+                    )
+            payload = {
+                "employee_id": outcome.employee_id or normalize_employee_id(employee_id),
+                "full_name": full_name.strip(),
+                "registration_status": outcome.status.value,
+                "is_activated": outcome.is_activated,
+                "active_generation": outcome.active_generation,
+                "retired_generations": outcome.retired_generations,
+                "warning": outcome.warning,
+                "error": outcome.error,
+            }
+            if outcome.status != RegistrationStatus.ACTIVATED:
+                return ServiceResult.failure(
+                    outcome.status.value.upper(),
+                    outcome.message,
+                    data=payload,
                 )
-            if not ok:
-                return ServiceResult.failure("REGISTRATION_FAILED", msg)
-            return ServiceResult.success(
-                {"employee_id": normalize_employee_id(employee_id), "full_name": full_name.strip()},
-                message=msg,
-            )
+            return ServiceResult.success(payload, message=outcome.message)
         except Exception as exc:
             return ServiceResult.failure("REGISTRATION_ERROR", f"Lỗi đăng ký nhân viên: {exc}")
 
