@@ -33,6 +33,7 @@ import numpy as np
 from loguru import logger
 
 from core.pipeline import FaceRecognitionPipeline, RecognitionStatus
+from core.vector_store import VectorStoreUnavailableError
 from core.vector_visualizer import VectorVisualizer, VectorPanelData
 from core.config import config
 
@@ -72,11 +73,14 @@ def collect_panel_data(pipeline: FaceRecognitionPipeline, frame: np.ndarray):
             continue
 
         # Lấy TẤT CẢ candidates không lọc threshold để hiển thị đầy đủ
-        all_candidates = pipeline.store.search(
-            res.embedding,
-            top_k=config.TOP_K,
-            score_threshold=0.0,    # không lọc
-        )
+        try:
+            all_candidates = pipeline.store.search(
+                res.embedding,
+                top_k=config.TOP_K,
+                score_threshold=0.0,    # không lọc
+            )
+        except VectorStoreUnavailableError:
+            all_candidates = []
 
         panels.append(VectorPanelData(
             embedding=res.embedding,
@@ -165,174 +169,184 @@ def draw_face_boxes(frame: np.ndarray, frame_result, panels) -> np.ndarray:
 # Main camera loop
 # ------------------------------------------------------------------
 
-def run_visualize(threshold_override: float = None):
-    # Khởi tạo pipeline
-    pipeline = FaceRecognitionPipeline()
-    pipeline.initialize()
+def run_visualize(threshold_override: float = None, pipeline: FaceRecognitionPipeline = None):
+    # Khởi tạo pipeline (chỉ đóng trong finally nếu do run_visualize tự tạo)
+    owned_pipeline = pipeline is None
+    if pipeline is None:
+        pipeline = FaceRecognitionPipeline()
+    should_close = owned_pipeline and not getattr(pipeline, "_initialized", False)
+    cap = None
 
-    # Kiểm tra có nhân viên nào chưa
-    stats = pipeline.get_stats()
-    if stats["total_employees"] == 0:
-        logger.warning("Chưa có nhân viên nào trong database!")
-        logger.warning("Chạy: python start.py --register  để đăng ký trước.")
-        logger.warning("Vẫn tiếp tục — khuôn mặt sẽ hiển thị là NGUOI MOI.")
+    try:
+        pipeline.initialize()
 
-    # Khởi tạo visualizer
-    visualizer = VectorVisualizer()
-    if threshold_override is not None:
-        visualizer.threshold = threshold_override
-        config.SIMILARITY_THRESHOLD = threshold_override
+        # Kiểm tra có nhân viên nào chưa
+        stats = pipeline.get_stats()
+        if stats["total_employees"] == 0:
+            logger.warning("Chưa có nhân viên nào trong database!")
+            logger.warning("Chạy: python start.py --register  để đăng ký trước.")
+            logger.warning("Vẫn tiếp tục — khuôn mặt sẽ hiển thị là NGUOI MOI.")
 
-    default_threshold = visualizer.threshold
+        # Khởi tạo visualizer
+        visualizer = VectorVisualizer()
+        if threshold_override is not None:
+            visualizer.threshold = threshold_override
+            config.SIMILARITY_THRESHOLD = threshold_override
 
-    # Mở camera
-    cap = cv2.VideoCapture(config.CAMERA_SOURCE)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
-    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        default_threshold = visualizer.threshold
 
-    if not cap.isOpened():
-        logger.error(f"Không mở được camera: {config.CAMERA_SOURCE}")
-        sys.exit(1)
+        # Mở camera
+        cap = cv2.VideoCapture(config.CAMERA_SOURCE)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
-    logger.info(
-        f"Visualizer sẵn sàng | "
-        f"threshold={visualizer.threshold:.2f} | "
-        f"{stats['total_employees']} nhân viên"
-    )
-    logger.info("Phím: Q=thoát  S=screenshot  F=freeze  +/-=ngưỡng  R=reset")
+        if not cap.isOpened():
+            logger.error(f"Không mở được camera: {config.CAMERA_SOURCE}")
+            sys.exit(1)
 
-    screenshot_dir = Path(config.LOGS_DIR) / "screenshots"
-    screenshot_dir.mkdir(parents=True, exist_ok=True)
+        logger.info(
+            f"Visualizer sẵn sàng | "
+            f"threshold={visualizer.threshold:.2f} | "
+            f"{stats['total_employees']} nhân viên"
+        )
+        logger.info("Phím: Q=thoát  S=screenshot  F=freeze  +/-=ngưỡng  R=reset")
 
-    frozen       = False
-    frozen_frame = None
-    last_panels  = []
-    last_result  = None
+        screenshot_dir = Path(config.LOGS_DIR) / "screenshots"
+        screenshot_dir.mkdir(parents=True, exist_ok=True)
 
-    window_name = "Vector Pipeline Visualizer"
-    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
-    cv2.resizeWindow(window_name, 1280, 720)
+        frozen       = False
+        frozen_frame = None
+        last_panels  = []
+        last_result  = None
 
-    while True:
-        if not frozen:
-            ret, raw_frame = cap.read()
-            if not ret:
-                logger.error("Mất kết nối camera")
-                break
+        window_name = "Vector Pipeline Visualizer"
+        cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(window_name, 1280, 720)
 
-            # Lật ngang (mirror)
-            raw_frame = cv2.flip(raw_frame, 1)
-
-            # Tăng sáng
-            frame = cv2.convertScaleAbs(raw_frame, alpha=1.3, beta=30)
-
-            # Thu thập dữ liệu
-            frame_result, panels = collect_panel_data(pipeline, frame)
-            last_panels = panels
-            last_result = frame_result
-        else:
-            # Freeze: dùng frame và panels cuối cùng
-            frame       = frozen_frame.copy()
-            panels      = last_panels
-            frame_result = last_result
-
-        # --- Vẽ lên display ---
-        display = frame.copy()
-
-        # 1. Bounding box + nhãn
-        if frame_result:
-            draw_face_boxes(display, frame_result, panels)
-
-        # 2. Panel vector cho từng khuôn mặt
-        if panels:
-            # Tính vị trí panel: xếp dọc từ trên xuống bên phải
-            h, w    = display.shape[:2]
-            panel_w = visualizer.PANEL_W
-            gap     = 6
-
-            for i, pd in enumerate(panels):
-                n_rows  = min(len(pd.all_candidates), visualizer.MAX_ROWS)
-                panel_h = visualizer._calc_panel_height(n_rows)
-                py      = 50 + i * (panel_h + gap)
-
-                if py + panel_h > h:
+        while True:
+            if not frozen:
+                ret, raw_frame = cap.read()
+                if not ret:
+                    logger.error("Mất kết nối camera")
                     break
 
-                px = w - panel_w - 8
-                visualizer.draw_panel(display, pd, position=(px, py))
+                # Lật ngang (mirror)
+                raw_frame = cv2.flip(raw_frame, 1)
 
-        # 3. Thông tin ngưỡng góc trên trái
-        draw_threshold_info(display, visualizer.threshold, default_threshold)
+                # Tăng sáng
+                frame = cv2.convertScaleAbs(raw_frame, alpha=1.3, beta=30)
 
-        # 4. Chỉ báo freeze
-        if frozen:
-            cv2.putText(
-                display, "[ FREEZE ]",
-                (display.shape[1] // 2 - 50, 30),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.8,
-                (0, 215, 255), 2, cv2.LINE_AA,
-            )
-
-        # Thời gian xử lý
-        if frame_result and frame_result.frame_time_ms > 0:
-            fps = 1000 / frame_result.frame_time_ms
-            cv2.putText(
-                display, f"FPS: {fps:.1f}",
-                (10, display.shape[0] - 10),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.45,
-                (100, 100, 100), 1, cv2.LINE_AA,
-            )
-
-        cv2.imshow(window_name, display)
-
-        # --- Xử lý phím ---
-        key = cv2.waitKey(1) & 0xFF
-
-        if key in [ord("q"), ord("Q"), 27]:
-            break
-
-        elif key in [ord("s"), ord("S")]:
-            ts   = datetime.now().strftime("%Y%m%d_%H%M%S")
-            path = screenshot_dir / f"viz_{ts}.jpg"
-            cv2.imwrite(str(path), display)
-            logger.info(f"Screenshot: {path}")
-
-        elif key in [ord("f"), ord("F")]:
-            frozen = not frozen
-            if frozen:
-                frozen_frame = frame.copy()
-                logger.info("FREEZE ON — nhấn F để tiếp tục")
+                # Thu thập dữ liệu
+                frame_result, panels = collect_panel_data(pipeline, frame)
+                last_panels = panels
+                last_result = frame_result
             else:
-                logger.info("FREEZE OFF")
+                # Freeze: dùng frame và panels cuối cùng
+                frame       = frozen_frame.copy()
+                panels      = last_panels
+                frame_result = last_result
 
-        elif key == ord("+") or key == ord("="):
-            visualizer.threshold = round(
-                min(visualizer.threshold + 0.05, 0.95), 2
-            )
-            config.SIMILARITY_THRESHOLD = visualizer.threshold
-            pipeline.store.search.__func__  # không cần làm gì, threshold đọc từ config
-            logger.info(f"Ngưỡng tăng → {visualizer.threshold:.2f}")
+            # --- Vẽ lên display ---
+            display = frame.copy()
 
-        elif key == ord("-"):
-            visualizer.threshold = round(
-                max(visualizer.threshold - 0.05, 0.10), 2
-            )
-            config.SIMILARITY_THRESHOLD = visualizer.threshold
-            logger.info(f"Ngưỡng giảm → {visualizer.threshold:.2f}")
+            # 1. Bounding box + nhãn
+            if frame_result:
+                draw_face_boxes(display, frame_result, panels)
 
-        elif key in [ord("r"), ord("R")]:
-            visualizer.threshold        = default_threshold
-            config.SIMILARITY_THRESHOLD = default_threshold
-            logger.info(f"Reset ngưỡng → {default_threshold:.2f}")
+            # 2. Panel vector cho từng khuôn mặt
+            if panels:
+                # Tính vị trí panel: xếp dọc từ trên xuống bên phải
+                h, w    = display.shape[:2]
+                panel_w = visualizer.PANEL_W
+                gap     = 6
 
-        # Lưu frame hiện tại để freeze nếu cần
-        if not frozen:
-            frozen_frame = frame.copy()
+                for i, pd in enumerate(panels):
+                    n_rows  = min(len(pd.all_candidates), visualizer.MAX_ROWS)
+                    panel_h = visualizer._calc_panel_height(n_rows)
+                    py      = 50 + i * (panel_h + gap)
 
-    cap.release()
-    cv2.destroyAllWindows()
-    logger.info("Đã thoát visualizer.")
+                    if py + panel_h > h:
+                        break
+
+                    px = w - panel_w - 8
+                    visualizer.draw_panel(display, pd, position=(px, py))
+
+            # 3. Thông tin ngưỡng góc trên trái
+            draw_threshold_info(display, visualizer.threshold, default_threshold)
+
+            # 4. Chỉ báo freeze
+            if frozen:
+                cv2.putText(
+                    display, "[ FREEZE ]",
+                    (display.shape[1] // 2 - 50, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8,
+                    (0, 215, 255), 2, cv2.LINE_AA,
+                )
+
+            # Thời gian xử lý
+            if frame_result and frame_result.frame_time_ms > 0:
+                fps = 1000 / frame_result.frame_time_ms
+                cv2.putText(
+                    display, f"FPS: {fps:.1f}",
+                    (10, display.shape[0] - 10),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                    (100, 100, 100), 1, cv2.LINE_AA,
+                )
+
+            cv2.imshow(window_name, display)
+
+            # --- Xử lý phím ---
+            key = cv2.waitKey(1) & 0xFF
+
+            if key in [ord("q"), ord("Q"), 27]:
+                break
+
+            elif key in [ord("s"), ord("S")]:
+                ts   = datetime.now().strftime("%Y%m%d_%H%M%S")
+                path = screenshot_dir / f"viz_{ts}.jpg"
+                cv2.imwrite(str(path), display)
+                logger.info(f"Screenshot: {path}")
+
+            elif key in [ord("f"), ord("F")]:
+                frozen = not frozen
+                if frozen:
+                    frozen_frame = frame.copy()
+                    logger.info("FREEZE ON — nhấn F để tiếp tục")
+                else:
+                    logger.info("FREEZE OFF")
+
+            elif key == ord("+") or key == ord("="):
+                visualizer.threshold = round(
+                    min(visualizer.threshold + 0.05, 0.95), 2
+                )
+                config.SIMILARITY_THRESHOLD = visualizer.threshold
+                pipeline.store.search.__func__  # không cần làm gì, threshold đọc từ config
+                logger.info(f"Ngưỡng tăng → {visualizer.threshold:.2f}")
+
+            elif key == ord("-"):
+                visualizer.threshold = round(
+                    max(visualizer.threshold - 0.05, 0.10), 2
+                )
+                config.SIMILARITY_THRESHOLD = visualizer.threshold
+                logger.info(f"Ngưỡng giảm → {visualizer.threshold:.2f}")
+
+            elif key in [ord("r"), ord("R")]:
+                visualizer.threshold        = default_threshold
+                config.SIMILARITY_THRESHOLD = default_threshold
+                logger.info(f"Reset ngưỡng → {default_threshold:.2f}")
+
+            # Lưu frame hiện tại để freeze nếu cần
+            if not frozen:
+                frozen_frame = frame.copy()
+
+    finally:
+        if cap is not None:
+            cap.release()
+        cv2.destroyAllWindows()
+        if should_close:
+            pipeline.close()
+        logger.info("Đã thoát visualizer.")
 
 
 # ------------------------------------------------------------------
