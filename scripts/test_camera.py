@@ -289,11 +289,14 @@ def draw_best_guess_labels(
             continue
 
         # Tìm ứng viên tốt nhất không dùng threshold
-        candidates = pipeline.store.search(
-            res.embedding,
-            top_k=1,
-            score_threshold=0.0,   # lấy tất cả, kể cả dưới ngưỡng
-        )
+        try:
+            candidates = pipeline.store.search(
+                res.embedding,
+                top_k=1,
+                score_threshold=0.0,   # lấy tất cả, kể cả dưới ngưỡng
+            )
+        except Exception:
+            continue
 
         if not candidates:
             continue
@@ -989,29 +992,32 @@ def main():
 
     # Khởi tạo pipeline
     pipeline = FaceRecognitionPipeline()
-    pipeline.initialize()
+    try:
+        pipeline.initialize()
 
-    # Thông tin hệ thống trước khi chạy
-    stats = pipeline.get_stats()
-    logger.info(
-        f"Hệ thống: {stats['total_employees']} nhân viên | "
-        f"{stats['total_vectors']} vectors | "
-        f"threshold={config.SIMILARITY_THRESHOLD}"
-    )
-
-    if stats["total_employees"] == 0:
-        logger.warning(
-            "Chưa có nhân viên nào trong database! "
-            "Hãy chạy register_employee.py trước."
+        # Thông tin hệ thống trước khi chạy
+        stats = pipeline.get_stats()
+        logger.info(
+            f"Hệ thống: {stats['total_employees']} nhân viên | "
+            f"{stats['total_vectors']} vectors | "
+            f"threshold={config.SIMILARITY_THRESHOLD}"
         )
 
-    # Chọn chế độ chạy
-    if args.benchmark:
-        run_benchmark(pipeline, args.folder)
-    elif args.image:
-        run_image(pipeline, args.image)
-    else:
-        run_camera(pipeline, attendance_mode=args.mode)
+        if stats["total_employees"] == 0:
+            logger.warning(
+                "Chưa có nhân viên nào trong database! "
+                "Hãy chạy register_employee.py trước."
+            )
+
+        # Chọn chế độ chạy
+        if args.benchmark:
+            run_benchmark(pipeline, args.folder)
+        elif args.image:
+            run_image(pipeline, args.image)
+        else:
+            run_camera(pipeline, attendance_mode=args.mode)
+    finally:
+        pipeline.close()
 
 
 if __name__ == "__main__":

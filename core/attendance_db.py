@@ -91,7 +91,11 @@ class AttendanceDB:
     # ------------------------------------------------------------------
 
     def _init_db(self):
-        """Tạo bảng nếu chưa tồn tại và nâng cấp index an toàn cho nhiều phiên/ngày."""
+        """Tạo bảng nếu chưa tồn tại, bật WAL mode một lần và nâng cấp index an toàn."""
+        # Bật WAL mode ở cấp DB header (chỉ cần cấu hình một lần lúc khởi tạo, ngoài transaction ghi)
+        with closing(self._conn()) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+
         with self._transaction() as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS attendance (
