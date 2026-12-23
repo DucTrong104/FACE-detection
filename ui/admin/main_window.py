@@ -54,6 +54,8 @@ class AdminWindow(QWidget):
         self.stack.setCurrentWidget(page)
         self.sidebar.set_active_route(route_key)
         self.topbar.set_title(self._route_titles.get(route_key, route_key.title()))
+        if self.controller.is_initialized and hasattr(page, "refresh_data"):
+            page.refresh_data()
         return True
 
     @property
