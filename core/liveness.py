@@ -45,24 +45,12 @@ class LivenessState:
 class LivenessChallenge:
     """Quản lý một phiên thử thách liveness theo từng nhân viên."""
 
-    ACTIVE_CHALLENGES = (ChallengeType.TURN_LEFT, ChallengeType.TURN_RIGHT)
-
-    def __init__(
-        self,
-        timeout_sec: float = 8.0,
-        mirrored_input: bool = False,
-        yaw_threshold: float = 0.14,
-        min_yaw_delta: float = 0.04,
-    ):
+    def __init__(self, timeout_sec: float = 8.0):
         self.timeout_sec = timeout_sec
-        self.mirrored_input = mirrored_input
-        self.yaw_threshold = yaw_threshold
-        self.min_yaw_delta = min_yaw_delta
         self.employee_id: Optional[str] = None
         self.challenge: Optional[ChallengeType] = None
         self.start_time: Optional[float] = None
         self.initial_face_h: Optional[float] = None
-        self.initial_yaw: Optional[float] = None
         self.passed: bool = False
 
     def reset(self) -> None:
@@ -71,33 +59,16 @@ class LivenessChallenge:
         self.challenge = None
         self.start_time = None
         self.initial_face_h = None
-        self.initial_yaw = None
         self.passed = False
 
     def start(self, employee_id: str, face_h: float, now: Optional[float] = None) -> ChallengeType:
-        """Bắt đầu một thử thách ngẫu nhiên mới (chỉ quay trái/phải, bỏ tiến sát)."""
+        """Bắt đầu một thử thách ngẫu nhiên mới cho nhân viên."""
         self.employee_id = employee_id
-        self.challenge = random.choice(list(self.ACTIVE_CHALLENGES))
+        self.challenge = random.choice(list(ChallengeType))
         self.start_time = now if now is not None else time.time()
         self.initial_face_h = float(face_h)
-        self.initial_yaw = None
         self.passed = False
         return self.challenge
-
-    @staticmethod
-    def _compute_yaw_ratio(landmarks: np.ndarray) -> Optional[float]:
-        """Tính tỷ lệ lệch ngang của mũi so với trung điểm hai mắt."""
-        # SCRFD 5-point landmarks: [0]=mắt trái ảnh, [1]=mắt phải ảnh, [2]=mũi
-        left_eye_x = float(landmarks[0][0])
-        right_eye_x = float(landmarks[1][0])
-        nose_x = float(landmarks[2][0])
-
-        eye_dist = abs(right_eye_x - left_eye_x)
-        if eye_dist < 1e-3:
-            return None
-
-        eye_center_x = (left_eye_x + right_eye_x) / 2.0
-        return (nose_x - eye_center_x) / eye_dist
 
     def update(
         self,
@@ -120,11 +91,6 @@ class LivenessChallenge:
 
         if self.employee_id != employee_id or self.challenge is None or self.start_time is None:
             self.start(employee_id, face_h, now=cur_time)
-
-        if self.initial_yaw is None:
-            init_yaw = self._compute_yaw_ratio(landmarks)
-            if init_yaw is not None:
-                self.initial_yaw = init_yaw
 
         if self.passed:
             return LivenessState(
@@ -175,20 +141,24 @@ class LivenessChallenge:
         frame_h: int,
     ) -> bool:
         """Kiểm tra điều kiện hoàn thành thử thách từ 5-point landmarks / kích thước mặt."""
-        yaw_ratio = self._compute_yaw_ratio(landmarks)
-        if yaw_ratio is None:
+        # SCRFD 5-point landmarks: [0]=mắt trái, [1]=mắt phải, [2]=mũi
+        left_eye_x = float(landmarks[0][0])
+        right_eye_x = float(landmarks[1][0])
+        nose_x = float(landmarks[2][0])
+
+        eye_dist = abs(right_eye_x - left_eye_x)
+        if eye_dist < 1e-3:
             return False
 
-        # Khi ảnh đầu vào KHÔNG lật (raw camera):
-        #   - Quay sang TRÁI của người dùng -> mũi lệch sang PHẢI ảnh (yaw_ratio > 0)
-        #   - Quay sang PHẢI của người dùng -> mũi lệch sang TRÁI ảnh (yaw_ratio < 0)
-        # Khi ảnh đầu vào ĐÃ lật gương (mirrored_input=True), dấu ngược lại.
-        if challenge in (ChallengeType.TURN_LEFT, ChallengeType.TURN_RIGHT):
-            base_sign = 1.0 if challenge == ChallengeType.TURN_LEFT else -1.0
-            target_sign = -base_sign if self.mirrored_input else base_sign
-            signed_yaw = target_sign * yaw_ratio
-            signed_init = target_sign * (self.initial_yaw if self.initial_yaw is not None else yaw_ratio)
-            return signed_yaw >= self.yaw_threshold and (signed_yaw - signed_init) >= self.min_yaw_delta
+        eye_center_x = (left_eye_x + right_eye_x) / 2.0
+        yaw_ratio = (nose_x - eye_center_x) / eye_dist
+
+        if challenge == ChallengeType.TURN_LEFT:
+            # Camera đã mirror: quay trái làm mũi lệch về phía trái ảnh (yaw_ratio âm)
+            return yaw_ratio < -0.18
+
+        if challenge == ChallengeType.TURN_RIGHT:
+            return yaw_ratio > 0.18
 
         if challenge == ChallengeType.MOVE_CLOSER:
             base_h = self.initial_face_h or face_h

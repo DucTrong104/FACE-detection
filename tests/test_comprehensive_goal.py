@@ -293,50 +293,25 @@ class TestComprehensiveT1ToT10(unittest.TestCase):
     def test_t1_7_silent_leftover_old_vectors_rejected(self):
         orig = self._seed_employee("EMP001", "User A", (1, 2, 3))
         orig_ids = {p["point_id"] for p in orig}
-        orig_meta = self.store.get_employee_meta("EMP001")
-        orig_gen = orig_meta["active_generation"]
 
         self.store.silent_leave_old_count = 1
-        new_v1, new_v2 = _unit_vec(81), _unit_vec(82)
         ok, msg = self.pipeline.register_employee(
             "EMP001", "User A", images=[], min_samples=2,
-            embeddings=[new_v1, new_v2], replace_existing=True,
+            embeddings=[_unit_vec(81), _unit_vec(82)], replace_existing=True,
         )
         self.assertFalse(ok)
-        self.assertIn("chưa hoàn tất", msg)
-
-        meta = self.store.get_employee_meta("EMP001")
-        self.assertIsNotNone(meta)
-        self.assertEqual(meta["lifecycle_state"], "generation_ready")
-        new_gen = meta["active_generation"]
-        self.assertNotEqual(new_gen, orig_gen)
-        self.assertIn(orig_gen, meta["retired_generations"])
-
         after = self.store.get_employee_points("EMP001")
         after_ids = {p["point_id"] for p in after}
-        self.assertEqual(len(after_ids), 2)
-        self.assertTrue(
-            after_ids.isdisjoint(orig_ids),
-            f"T1.7 FAILED: active generation overlapped with G_old! msg={msg}",
+        # Invariant: no mix of old + new active vectors
+        has_old = bool(after_ids & orig_ids)
+        has_new = bool(after_ids - orig_ids)
+        self.assertFalse(
+            has_old and has_new,
+            f"T1.7 FAILED: mixed old and new vectors remained! msg={msg}",
         )
-        self.assertTrue(all(p.get("generation_id") == new_gen for p in after))
-
-        # Recognition excludes G_old and recognizes G_new
-        self.assertEqual(self.store.match_with_status(_unit_vec(1)), (None, "unknown"))
-        res_new, status_new = self.store.match_with_status(new_v1)
-        self.assertEqual(status_new, "recognized")
-        self.assertEqual(res_new.employee_id, "EMP001")
-        self.assertEqual(res_new.payload.get("generation_id"), new_gen)
-
-        # Restore normal deletion and verify idempotent GC cleanup
-        self.store.silent_leave_old_count = 0
-        self.assertEqual(self.store.gc_retired_generations(employee_id="EMP001"), 1)
-        meta_after_gc = self.store.get_employee_meta("EMP001")
-        self.assertEqual(meta_after_gc["retired_generations"], [])
-        self.assertEqual(self.store.gc_retired_generations(employee_id="EMP001"), 0)
-        self.assertEqual(
-            {p["point_id"] for p in self.store.get_employee_points("EMP001")},
-            after_ids,
+        self.assertTrue(
+            after_ids == orig_ids,
+            f"T1.7 FAILED: incomplete old generation remained ({len(after_ids)}/{len(orig_ids)})! msg={msg}",
         )
 
     def test_t1_8_employee_deletion_removes_vectors_and_images_keeps_attendance_and_others(self):

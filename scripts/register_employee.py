@@ -802,101 +802,96 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         sys.exit(1)
 
     pipeline = FaceRecognitionPipeline()
-    should_close = not getattr(pipeline, "_initialized", False)
-    try:
-        pipeline.initialize()
+    pipeline.initialize()
 
-        if args.list:
-            list_employees(pipeline)
-            return
+    if args.list:
+        list_employees(pipeline)
+        return
 
-        if args.delete:
-            delete_employee(pipeline, args.id)
-            return
+    if args.delete:
+        delete_employee(pipeline, args.id)
+        return
 
-        allow_existing = False
-        replace_existing = False
+    allow_existing = False
+    replace_existing = False
 
-        if args.mode in ("folder", "camera") and args.id:
-            while True:
-                existing = pipeline.store.get_employee_points(args.id)
-                if not existing:
-                    break
-                emp_name = existing[0].get("full_name", "")
-                logger.warning(
-                    f"Mã '{args.id}' đã tồn tại: {emp_name} "
-                    f"({len(existing)} mẫu). Chọn hành động:"
-                )
-                print("  [1] Nhập mã khác")
-                print("  [2] Thêm mẫu vào nhân viên này")
-                print("  [3] Xóa dữ liệu cũ và đăng ký lại (chỉ xóa sau khi đăng ký mới thành công)")
-                print("  [4] Hủy")
-                choice = input("Lựa chọn (1/2/3/4): ").strip()
+    if args.mode in ("folder", "camera") and args.id:
+        while True:
+            existing = pipeline.store.get_employee_points(args.id)
+            if not existing:
+                break
+            emp_name = existing[0].get("full_name", "")
+            logger.warning(
+                f"Mã '{args.id}' đã tồn tại: {emp_name} "
+                f"({len(existing)} mẫu). Chọn hành động:"
+            )
+            print("  [1] Nhập mã khác")
+            print("  [2] Thêm mẫu vào nhân viên này")
+            print("  [3] Xóa dữ liệu cũ và đăng ký lại (chỉ xóa sau khi đăng ký mới thành công)")
+            print("  [4] Hủy")
+            choice = input("Lựa chọn (1/2/3/4): ").strip()
 
-                if choice == "1":
-                    new_raw_id = input("Nhập mã nhân viên mới: ").strip()
-                    ok_new, err_new = validate_employee_id(new_raw_id)
-                    if not ok_new:
-                        logger.error(err_new)
-                        continue
-                    args.id = normalize_employee_id(new_raw_id)
-                elif choice == "2":
-                    logger.info(f"Sẽ thêm mẫu mới vào '{args.id}' ({emp_name})")
-                    args.name = emp_name
-                    allow_existing = True
-                    break
-                elif choice == "3":
-                    confirm = input(
-                        f"Xác nhận xóa '{args.id}' ({emp_name}) và đăng ký lại? (yes/no): "
-                    ).strip().lower()
-                    if confirm != "yes":
-                        logger.info("Đã hủy đăng ký lại")
-                        sys.exit(0)
-                    replace_existing = True
-                    break
-                elif choice == "4":
-                    logger.info("Hủy đăng ký")
+            if choice == "1":
+                new_raw_id = input("Nhập mã nhân viên mới: ").strip()
+                ok_new, err_new = validate_employee_id(new_raw_id)
+                if not ok_new:
+                    logger.error(err_new)
+                    continue
+                args.id = normalize_employee_id(new_raw_id)
+            elif choice == "2":
+                logger.info(f"Sẽ thêm mẫu mới vào '{args.id}' ({emp_name})")
+                args.name = emp_name
+                allow_existing = True
+                break
+            elif choice == "3":
+                confirm = input(
+                    f"Xác nhận xóa '{args.id}' ({emp_name}) và đăng ký lại? (yes/no): "
+                ).strip().lower()
+                if confirm != "yes":
+                    logger.info("Đã hủy đăng ký lại")
                     sys.exit(0)
-                else:
-                    print("Lựa chọn không hợp lệ, thử lại.")
+                replace_existing = True
+                break
+            elif choice == "4":
+                logger.info("Hủy đăng ký")
+                sys.exit(0)
+            else:
+                print("Lựa chọn không hợp lệ, thử lại.")
 
-        if args.mode == "folder":
-            register_from_folder(
-                pipeline,
-                args.id,
-                args.name,
-                args.folder,
-                allow_existing=allow_existing,
-                replace_existing=replace_existing,
-            )
-
-        elif args.mode == "camera":
-            save_images = (
-                bool(args.save_images)
-                if args.save_images is not None
-                else bool(config.SAVE_ENROLLMENT_IMAGES)
-            )
-            register_from_camera(
-                pipeline,
-                args.id,
-                args.name,
-                num_samples=args.samples,
-                save_images=save_images,
-                allow_existing=allow_existing,
-                replace_existing=replace_existing,
-            )
-
-        elif args.mode == "batch":
-            register_batch(pipeline, args.root)
-
-        stats = pipeline.get_stats()
-        logger.info(
-            f"Hệ thống: {stats['total_employees']} nhân viên | "
-            f"{stats['total_vectors']} vectors"
+    if args.mode == "folder":
+        register_from_folder(
+            pipeline,
+            args.id,
+            args.name,
+            args.folder,
+            allow_existing=allow_existing,
+            replace_existing=replace_existing,
         )
-    finally:
-        if should_close:
-            pipeline.close()
+
+    elif args.mode == "camera":
+        save_images = (
+            bool(args.save_images)
+            if args.save_images is not None
+            else bool(config.SAVE_ENROLLMENT_IMAGES)
+        )
+        register_from_camera(
+            pipeline,
+            args.id,
+            args.name,
+            num_samples=args.samples,
+            save_images=save_images,
+            allow_existing=allow_existing,
+            replace_existing=replace_existing,
+        )
+
+    elif args.mode == "batch":
+        register_batch(pipeline, args.root)
+
+    stats = pipeline.get_stats()
+    logger.info(
+        f"Hệ thống: {stats['total_employees']} nhân viên | "
+        f"{stats['total_vectors']} vectors"
+    )
 
 
 if __name__ == "__main__":

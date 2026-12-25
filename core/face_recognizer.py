@@ -20,7 +20,7 @@ from typing import List, Optional
 from loguru import logger
 
 from core.config import config
-from core.face_detector import DetectedFace, _ORT_INIT_LOCK
+from core.face_detector import DetectedFace
 
 
 @dataclass
@@ -73,44 +73,50 @@ class FaceRecognizer:
         if self._initialized:
             return
 
-        with _ORT_INIT_LOCK:
-            if self._initialized:
-                return
+        try:
+            from insightface.app import FaceAnalysis
+            import onnxruntime as ort
 
-            try:
-                from insightface.app import FaceAnalysis
+            logger.info(
+                f"Đang tải ArcFace model: {config.INSIGHTFACE_MODEL} "
+                f"[provider={config.ACTIVE_PROVIDER}]"
+            )
 
-                logger.info(
-                    f"Đang tải ArcFace model: {config.INSIGHTFACE_MODEL} "
-                    f"[provider={config.ACTIVE_PROVIDER}]"
-                )
+            _orig_session = ort.InferenceSession
 
-                self._app = FaceAnalysis(
-                    name=config.INSIGHTFACE_MODEL,
-                    root=config.MODEL_DIR,
-                    allowed_modules=["detection", "recognition"],
-                    providers=config.PROVIDERS,
-                )
-                self._app.prepare(
-                    ctx_id=config.CTX_ID,
-                    det_size=(config.DET_SIZE, config.DET_SIZE),
-                    det_thresh=config.DET_THRESH,
-                )
+            def _patched_session(model_path, **kwargs):
+                kwargs["providers"] = config.PROVIDERS
+                return _orig_session(model_path, **kwargs)
 
-                self._recognizer = self._app.models.get("recognition")
-                if self._recognizer is None:
-                    raise RuntimeError("Không tìm thấy recognition model trong InsightFace")
+            ort.InferenceSession = _patched_session
 
-                self._initialized = True
-                logger.success(
-                    f"FaceRecognizer sẵn sàng | "
-                    f"embedding_dim=512 | "
-                    f"provider={config.ACTIVE_PROVIDER}"
-                )
+            self._app = FaceAnalysis(
+                name=config.INSIGHTFACE_MODEL,
+                root=config.MODEL_DIR,
+                allowed_modules=["detection", "recognition"],
+            )
+            self._app.prepare(
+                ctx_id=config.CTX_ID,
+                det_size=(config.DET_SIZE, config.DET_SIZE),
+                det_thresh=config.DET_THRESH,
+            )
 
-            except Exception as e:
-                logger.error(f"Không thể khởi tạo FaceRecognizer: {e}")
-                raise
+            ort.InferenceSession = _orig_session
+
+            self._recognizer = self._app.models.get("recognition")
+            if self._recognizer is None:
+                raise RuntimeError("Không tìm thấy recognition model trong InsightFace")
+
+            self._initialized = True
+            logger.success(
+                f"FaceRecognizer sẵn sàng | "
+                f"embedding_dim=512 | "
+                f"provider={config.ACTIVE_PROVIDER}"
+            )
+
+        except Exception as e:
+            logger.error(f"Không thể khởi tạo FaceRecognizer: {e}")
+            raise
 
     def align_face(self, image: np.ndarray, landmarks: np.ndarray) -> np.ndarray:
         """

@@ -9,7 +9,6 @@ SCRFD trả về:
 Landmarks này sẽ được dùng để căn chỉnh khuôn mặt trước khi đưa vào ArcFace.
 """
 
-import threading
 import cv2
 import numpy as np
 from dataclasses import dataclass, field
@@ -17,8 +16,6 @@ from typing import List, Optional, Tuple
 from loguru import logger
 
 from core.config import config
-
-_ORT_INIT_LOCK = threading.Lock()
 
 
 @dataclass
@@ -69,47 +66,57 @@ class FaceDetector:
         """
         Khởi tạo InsightFace FaceAnalysis với provider tốt nhất có sẵn.
         Provider được tự động resolve: DirectML (AMD) > CUDA (NVIDIA) > CPU.
-        Truyền `providers` trực tiếp qua API chính thức của FaceAnalysis
-        và đồng bộ hóa bằng `_ORT_INIT_LOCK` (không monkey-patch toàn cục).
+        InsightFace không nhận providers trực tiếp — override qua
+        monkey-patch session options trước khi load model.
         """
         if self._initialized:
             return
 
-        with _ORT_INIT_LOCK:
-            if self._initialized:
-                return
+        try:
+            from insightface.app import FaceAnalysis
+            import onnxruntime as ort
 
-            try:
-                from insightface.app import FaceAnalysis
+            logger.info(
+                f"Đang tải model: {config.INSIGHTFACE_MODEL} "
+                f"[provider={config.ACTIVE_PROVIDER}]"
+            )
 
-                logger.info(
-                    f"Đang tải model: {config.INSIGHTFACE_MODEL} "
-                    f"[provider={config.ACTIVE_PROVIDER}]"
-                )
+            # Monkey-patch InferenceSession để inject providers
+            # InsightFace gọi ort.InferenceSession(path, providers=...)
+            # Ta wrap lại để đảm bảo đúng provider
+            _orig_session = ort.InferenceSession
 
-                self._app = FaceAnalysis(
-                    name=config.INSIGHTFACE_MODEL,
-                    root=config.MODEL_DIR,
-                    allowed_modules=["detection"],
-                    providers=config.PROVIDERS,
-                )
-                self._app.prepare(
-                    ctx_id=config.CTX_ID,
-                    det_size=(config.DET_SIZE, config.DET_SIZE),
-                    det_thresh=config.DET_THRESH,
-                )
+            def _patched_session(model_path, **kwargs):
+                kwargs["providers"] = config.PROVIDERS
+                return _orig_session(model_path, **kwargs)
 
-                self._initialized = True
-                logger.success(
-                    f"FaceDetector sẵn sàng | "
-                    f"model={config.INSIGHTFACE_MODEL} | "
-                    f"det_size={config.DET_SIZE} | "
-                    f"provider={config.ACTIVE_PROVIDER}"
-                )
+            ort.InferenceSession = _patched_session
 
-            except Exception as e:
-                logger.error(f"Không thể khởi tạo FaceDetector: {e}")
-                raise
+            self._app = FaceAnalysis(
+                name=config.INSIGHTFACE_MODEL,
+                root=config.MODEL_DIR,
+                allowed_modules=["detection"],
+            )
+            self._app.prepare(
+                ctx_id=config.CTX_ID,
+                det_size=(config.DET_SIZE, config.DET_SIZE),
+                det_thresh=config.DET_THRESH,
+            )
+
+            # Restore sau khi load xong
+            ort.InferenceSession = _orig_session
+
+            self._initialized = True
+            logger.success(
+                f"FaceDetector sẵn sàng | "
+                f"model={config.INSIGHTFACE_MODEL} | "
+                f"det_size={config.DET_SIZE} | "
+                f"provider={config.ACTIVE_PROVIDER}"
+            )
+
+        except Exception as e:
+            logger.error(f"Không thể khởi tạo FaceDetector: {e}")
+            raise
 
     def detect(
         self,
