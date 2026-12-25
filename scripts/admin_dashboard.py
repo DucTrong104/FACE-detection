@@ -26,12 +26,16 @@ PAGE_SIZE = 200
 
 def get_registered_employee_count() -> Optional[int]:
     """Lấy tổng số nhân viên đã đăng ký từ Qdrant; trả về None nếu Qdrant bị khóa/không khả dụng."""
+    store = None
     try:
         store = VectorStore()
         store.initialize()
         return len(store.get_all_employees())
     except Exception:
         return None
+    finally:
+        if store is not None:
+            store.close()
 
 
 class AdminDashboardApp:
