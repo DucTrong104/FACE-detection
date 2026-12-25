@@ -566,6 +566,49 @@ class TestRegistrationAuditFixes(unittest.TestCase):
             fu._font_cache.update(saved_cache)
             fu._unicode_ttf_available = saved_flag
 
+    def test_duplicate_face_across_different_employee_ids_is_rejected(self):
+        v1 = _unit_vec(201)
+        v1_near = _blend_unit(v1, _unit_vec(202), 0.85)
+        v2 = _unit_vec(203)
+
+        ok1, msg1 = self.pipeline.register_employee(
+            "EMP_A", "Nguyễn Văn A", images=[], min_samples=1, embeddings=[v1]
+        )
+        self.assertTrue(ok1, msg1)
+
+        # Cố đăng ký cùng khuôn mặt (hoặc gần giống >= threshold) cho mã EMP_B -> phải bị chặn
+        ok2, msg2 = self.pipeline.register_employee(
+            "EMP_B", "Trần Văn B", images=[], min_samples=1, embeddings=[v1_near]
+        )
+        self.assertFalse(ok2)
+        self.assertIn("EMP_A", msg2)
+        self.assertEqual(self.store.get_employee_points("EMP_B"), [])
+
+        # Chính EMP_A được phép replace_existing bằng chính khuôn mặt của mình
+        ok_self, msg_self = self.pipeline.register_employee(
+            "EMP_A", "Nguyễn Văn A", images=[], min_samples=1, embeddings=[v1_near], replace_existing=True
+        )
+        self.assertTrue(ok_self, msg_self)
+
+        # Đăng ký người khác (EMP_B với vector khác v2) thành công;
+        # nhưng không cho replace EMP_A bằng khuôn mặt của EMP_B
+        ok_b, _ = self.pipeline.register_employee(
+            "EMP_B", "Trần Văn B", images=[], min_samples=1, embeddings=[v2]
+        )
+        self.assertTrue(ok_b)
+        ok_hijack, msg_hijack = self.pipeline.register_employee(
+            "EMP_A", "Nguyễn Văn A", images=[], min_samples=1, embeddings=[v2], replace_existing=True
+        )
+        self.assertFalse(ok_hijack)
+        self.assertIn("EMP_B", msg_hijack)
+
+        # Sau khi xóa EMP_A thì khuôn mặt v1_near có thể đăng ký lại dưới mã mới EMP_C
+        self.pipeline.delete_employee_data("EMP_A", data_dir=str(self.data_dir))
+        ok_c, msg_c = self.pipeline.register_employee(
+            "EMP_C", "Lê Văn C", images=[], min_samples=1, embeddings=[v1_near]
+        )
+        self.assertTrue(ok_c, msg_c)
+
 
 if __name__ == "__main__":
     unittest.main()

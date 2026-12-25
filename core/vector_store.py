@@ -514,6 +514,7 @@ class VectorStore:
         query_embedding: np.ndarray,
         top_k: Optional[int] = None,
         score_threshold: Optional[float] = None,
+        query_filter: Optional[Any] = None,
     ) -> List[SearchResult]:
         """
         Tìm kiếm top-k khuôn mặt gần nhất theo cosine similarity.
@@ -523,6 +524,7 @@ class VectorStore:
             top_k: Số kết quả trả về. Mặc định dùng config.TOP_K.
             score_threshold: Chỉ trả về kết quả có similarity >= ngưỡng này.
                              Mặc định dùng config.SIMILARITY_THRESHOLD.
+            query_filter: Bộ lọc Qdrant tùy chọn (Filter).
 
         Returns:
             Danh sách SearchResult sắp xếp theo similarity giảm dần.
@@ -538,6 +540,7 @@ class VectorStore:
             result = self._client.query_points(
                 collection_name=config.QDRANT_COLLECTION,
                 query=query_embedding.tolist(),
+                query_filter=query_filter,
                 limit=k,
                 score_threshold=threshold,
                 with_payload=True,
@@ -602,6 +605,42 @@ class VectorStore:
                 break
 
         return best, "recognized"
+
+    def find_duplicate_identity(
+        self,
+        query_embedding: np.ndarray,
+        exclude_employee_id: Optional[str] = None,
+        score_threshold: Optional[float] = None,
+    ) -> Optional[SearchResult]:
+        """Kiểm tra embedding có trùng khuôn mặt với nhân viên khác đang có trong Qdrant không."""
+        if not self._initialized:
+            self.initialize()
+
+        norm_exclude = normalize_employee_id(exclude_employee_id) if exclude_employee_id else None
+        threshold = score_threshold if score_threshold is not None else config.SIMILARITY_THRESHOLD
+
+        q_filter = None
+        if norm_exclude:
+            from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+            q_filter = Filter(
+                must_not=[
+                    FieldCondition(key="employee_id", match=MatchValue(value=norm_exclude))
+                ]
+            )
+
+        hits = self.search(
+            query_embedding,
+            top_k=max(config.TOP_K, 20),
+            score_threshold=threshold,
+            query_filter=q_filter,
+        )
+        for hit in hits:
+            hit_eid = normalize_employee_id(hit.employee_id)
+            if norm_exclude and hit_eid == norm_exclude:
+                continue
+            return hit
+        return None
 
     # ------------------------------------------------------------------
     # TRUY VẤN THÔNG TIN
