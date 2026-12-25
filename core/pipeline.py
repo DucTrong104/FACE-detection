@@ -568,6 +568,20 @@ class FaceRecognitionPipeline:
                     else:
                         start_index = len(existing_points)
 
+                if use_generations:
+                    for emb in valid_embeddings:
+                        dup_match = self.store.find_duplicate_identity(
+                            emb,
+                            exclude_employee_id=employee_id,
+                        )
+                        if dup_match is not None:
+                            dup_id = normalize_employee_id(dup_match.employee_id)
+                            return False, (
+                                f"Khuôn mặt này đã được đăng ký cho nhân viên "
+                                f"'{dup_match.full_name}' ({dup_id}) (similarity={dup_match.similarity:.2f}). "
+                                f"Không thể đăng ký cùng một khuôn mặt dưới hai mã nhân viên."
+                            )
+
                 if not use_generations:
                     # Fallback cho mock store trong unit test
                     add_kwargs = {

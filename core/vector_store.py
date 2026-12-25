@@ -866,6 +866,53 @@ class VectorStore:
 
         raise GenerationInconsistencyError("Không thể xác lập snapshot nhận diện nhất quán sau retry.")
 
+    def find_duplicate_identity(
+        self,
+        query_embedding: np.ndarray,
+        exclude_employee_id: Optional[str] = None,
+        score_threshold: Optional[float] = None,
+    ) -> Optional[SearchResult]:
+        """Kiểm tra embedding có trùng khuôn mặt với nhân viên khác đang hoạt động trong Qdrant không."""
+        if not self._initialized:
+            try:
+                self.initialize()
+            except Exception as e:
+                raise VectorStoreUnavailableError(f"Qdrant chưa sẵn sàng: {e}") from e
+
+        if self._client is None:
+            raise VectorStoreUnavailableError("Qdrant client đã đóng hoặc chưa khởi tạo.")
+
+        norm_exclude = normalize_employee_id(exclude_employee_id) if exclude_employee_id else None
+        threshold = score_threshold if score_threshold is not None else config.SIMILARITY_THRESHOLD
+
+        _, active_gens, legacy_ids = self._build_recognition_snapshot()
+        q_filter = self._build_active_query_filter(active_gens, legacy_ids)
+        if q_filter is not None and norm_exclude:
+            from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+            must_not = list(getattr(q_filter, "must_not", None) or [])
+            must_not.append(
+                FieldCondition(key="employee_id", match=MatchValue(value=norm_exclude))
+            )
+            q_filter = Filter(
+                must=getattr(q_filter, "must", None),
+                should=getattr(q_filter, "should", None),
+                must_not=must_not,
+            )
+
+        hits = self.search(
+            query_embedding,
+            top_k=max(config.TOP_K, 20),
+            score_threshold=threshold,
+            query_filter=q_filter,
+        )
+        for hit in hits:
+            hit_eid = normalize_employee_id(hit.employee_id)
+            if norm_exclude and hit_eid == norm_exclude:
+                continue
+            return hit
+        return None
+
     # ------------------------------------------------------------------
     # QUẢN LÝ METADATA THẾ HỆ (employees_meta) & GC
     # ------------------------------------------------------------------
