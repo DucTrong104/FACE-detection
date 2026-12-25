@@ -37,6 +37,9 @@ TZ_VN = timezone(timedelta(hours=7))
 COOLDOWN_SEC = 300
 MIN_INTERVAL_SEC = COOLDOWN_SEC
 
+# Giới hạn tối đa cho một ca làm việc qua đêm (16 giờ = 57,600 giây)
+OVERNIGHT_SHIFT_MAX_SEC = 16 * 3600
+
 # Đường dẫn mặc định
 _DEFAULT_DB = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
@@ -76,6 +79,23 @@ def _fmt_duration(seconds: int) -> str:
     m = (seconds % 3600) // 60
     s = seconds % 60
     return f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def _resolve_last_event_time(row: sqlite3.Row, fallback_date: str) -> Optional[datetime]:
+    """Xác định mốc thời gian GMT+7 của sự kiện gần nhất trên bản ghi (hỗ trợ cả ca qua đêm)."""
+    row_date = row["date"] or fallback_date
+    co_val = row["check_out"]
+    ci_val = row["check_in"]
+    if co_val and co_val != "unknown":
+        co_dt = _parse_db_time(co_val, row_date)
+        if "T" not in co_val and ci_val and "T" not in ci_val:
+            ci_dt = _parse_db_time(ci_val, row_date)
+            if co_dt < ci_dt:
+                co_dt = co_dt + timedelta(days=1)
+        return co_dt
+    if ci_val:
+        return _parse_db_time(ci_val, row_date)
+    return None
 
 
 class AttendanceDB:
@@ -185,16 +205,27 @@ class AttendanceDB:
         try:
             logger.debug(f"DB write attempt | emp={employee_id} | mode={action_mode} | date={today_vn}")
             with self._transaction() as conn:
-                open_row = conn.execute(
+                candidate_open = conn.execute(
                     "SELECT * FROM attendance "
-                    "WHERE employee_id=? AND date=? AND (check_out IS NULL OR check_out='unknown') "
+                    "WHERE employee_id=? AND (check_out IS NULL OR check_out='unknown') "
                     "ORDER BY id DESC LIMIT 1",
-                    (employee_id, today_vn)
+                    (employee_id,)
                 ).fetchone()
 
+                open_row = None
+                if candidate_open is not None:
+                    row_date = candidate_open["date"] or today_vn
+                    if row_date == today_vn:
+                        open_row = candidate_open
+                    elif candidate_open["check_in"]:
+                        cand_ci_vn = _parse_db_time(candidate_open["check_in"], row_date)
+                        open_age = (now_vn - cand_ci_vn).total_seconds()
+                        if 0 <= open_age <= OVERNIGHT_SHIFT_MAX_SEC:
+                            open_row = candidate_open
+
                 latest_row = conn.execute(
-                    "SELECT * FROM attendance WHERE employee_id=? AND date=? ORDER BY id DESC LIMIT 1",
-                    (employee_id, today_vn)
+                    "SELECT * FROM attendance WHERE employee_id=? ORDER BY id DESC LIMIT 1",
+                    (employee_id,)
                 ).fetchone()
 
                 effective_mode = action_mode
@@ -208,7 +239,7 @@ class AttendanceDB:
                         return {
                             "action"       : "rejected",
                             "message"      : "Bạn chưa checkout phiên làm việc trước",
-                            "date"         : today_vn,
+                            "date"         : open_row["date"] or today_vn,
                             "check_in_vn"  : ci_vn.strftime("%H:%M:%S"),
                             "check_out_vn" : None,
                             "work_duration": None,
@@ -216,12 +247,10 @@ class AttendanceDB:
                         }
 
                     if latest_row is not None:
-                        co_val = latest_row["check_out"]
-                        last_time_str = co_val if (co_val and co_val != "unknown") else latest_row["check_in"]
-                        if last_time_str:
-                            last_dt = _parse_db_time(last_time_str, latest_row["date"] or today_vn)
+                        last_dt = _resolve_last_event_time(latest_row, today_vn)
+                        if last_dt is not None:
                             elapsed = (now_vn - last_dt).total_seconds()
-                            if elapsed < COOLDOWN_SEC:
+                            if 0 <= elapsed < COOLDOWN_SEC:
                                 rem_total = max(1, int(math.ceil(COOLDOWN_SEC - elapsed)))
                                 rem_m, rem_s = divmod(rem_total, 60)
                                 return {
@@ -305,11 +334,24 @@ class AttendanceDB:
                 work_sec = max(0, int(elapsed))
                 duration = _fmt_duration(work_sec)
                 co_str   = now_vn.strftime("%H:%M:%S")
+                shift_date = open_row["date"] or today_vn
+                is_overnight = shift_date != today_vn
 
-                conn.execute(
-                    "UPDATE attendance SET check_out=?, work_seconds=? WHERE id=?",
-                    (co_str, work_sec, open_row["id"])
-                )
+                if is_overnight:
+                    overnight_note = f"Ca qua đêm (ra ngày {today_vn})"
+                    conn.execute(
+                        "UPDATE attendance "
+                        "SET check_out=?, work_seconds=?, "
+                        "    note=CASE WHEN note IS NULL OR note='' THEN ? "
+                        "         ELSE note || ' | ' || ? END "
+                        "WHERE id=?",
+                        (co_str, work_sec, overnight_note, overnight_note, open_row["id"])
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE attendance SET check_out=?, work_seconds=? WHERE id=?",
+                        (co_str, work_sec, open_row["id"])
+                    )
                 logger.info(
                     f"CHECK_OUT {full_name} ({employee_id}) | "
                     f"Ra: {co_str} | "
@@ -318,7 +360,7 @@ class AttendanceDB:
                 return {
                     "action"       : "check_out",
                     "message"      : f"Ra về: {co_str}  Làm: {duration}",
-                    "date"         : today_vn,
+                    "date"         : shift_date,
                     "check_in_vn"  : ci_vn.strftime("%H:%M:%S"),
                     "check_out_vn" : co_str,
                     "work_duration": duration,

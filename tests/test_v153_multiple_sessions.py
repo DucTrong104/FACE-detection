@@ -168,6 +168,64 @@ class TestMultipleDailySessions(unittest.TestCase):
             self.assertEqual(migrated.check_in("EMP_OLD", "Old User")["action"], "check_in")
         self.assertEqual(len(migrated.query_records(start_date="2026-12-14", end_date="2026-12-14")), 2)
 
+    def test_12_overnight_shift_checkout_and_auto_mode(self):
+        t_in = datetime(2026, 12, 24, 22, 0, 0, tzinfo=TZ_VN)
+        t_out = datetime(2026, 12, 25, 6, 0, 0, tzinfo=TZ_VN)
+
+        with patch("core.attendance_db._now_utc", return_value=t_in.astimezone()):
+            r_in = self.db.check_in("EMP_NIGHT", "Night Worker")
+        self.assertEqual(r_in["action"], "check_in")
+        self.assertEqual(r_in["date"], "2026-12-24")
+
+        # Nếu cố check_in lại khi ca đêm vẫn đang mở (< 16h) -> phải bị từ chối
+        with patch("core.attendance_db._now_utc", return_value=(t_in + timedelta(hours=4)).astimezone()):
+            r_dup = self.db.check_in("EMP_NIGHT", "Night Worker")
+        self.assertEqual(r_dup["action"], "rejected")
+
+        # Chế độ auto (hoặc check_out) vào 06:00 sáng hôm sau -> khớp đúng ca đêm 8 tiếng
+        with patch("core.attendance_db._now_utc", return_value=t_out.astimezone()):
+            r_out = self.db.record("EMP_NIGHT", "Night Worker", action_mode="auto")
+        self.assertEqual(r_out["action"], "check_out")
+        self.assertEqual(r_out["date"], "2026-12-24")
+        self.assertEqual(r_out["check_in_vn"], "22:00:00")
+        self.assertEqual(r_out["check_out_vn"], "06:00:00")
+        self.assertEqual(r_out["work_seconds"], 8 * 3600)
+        self.assertEqual(r_out["work_duration"], "08:00:00")
+
+        recs = self.db.query_records(search="EMP_NIGHT")
+        self.assertEqual(len(recs), 1)
+        self.assertIn("Ca qua đêm", recs[0]["note"])
+
+        # Cooldown 5 phút vẫn có hiệu lực ngay sau khi check_out ca đêm
+        with patch("core.attendance_db._now_utc", return_value=(t_out + timedelta(minutes=2)).astimezone()):
+            r_fast = self.db.check_in("EMP_NIGHT", "Night Worker")
+        self.assertEqual(r_fast["action"], "rejected")
+        self.assertIn("Vui lòng chờ", r_fast["message"])
+
+        # Sau 5 phút có thể check-in ca mới bình thường
+        with patch("core.attendance_db._now_utc", return_value=(t_out + timedelta(minutes=6)).astimezone()):
+            r_next = self.db.check_in("EMP_NIGHT", "Night Worker")
+        self.assertEqual(r_next["action"], "check_in")
+        self.assertEqual(r_next["date"], "2026-12-25")
+
+    def test_13_stale_open_session_over_16h_not_checked_out_and_auto_closed_on_checkin(self):
+        t_in = datetime(2026, 12, 24, 8, 0, 0, tzinfo=TZ_VN)
+        t_late = datetime(2026, 12, 25, 1, 0, 0, tzinfo=TZ_VN)  # 17 giờ sau (> 16h)
+
+        with patch("core.attendance_db._now_utc", return_value=t_in.astimezone()):
+            self.assertEqual(self.db.check_in("EMP_STALE", "Stale User")["action"], "check_in")
+
+        with patch("core.attendance_db._now_utc", return_value=t_late.astimezone()):
+            r_co = self.db.check_out("EMP_STALE", "Stale User")
+            self.assertEqual(r_co["action"], "rejected")
+            r_ci = self.db.check_in("EMP_STALE", "Stale User")
+            self.assertEqual(r_ci["action"], "check_in")
+
+        rows = self.db.query_records(search="EMP_STALE")
+        by_date = {r["date"]: r for r in rows}
+        self.assertEqual(by_date["2026-12-24"]["check_out_vn"], "23:59:59")
+        self.assertEqual(by_date["2026-12-24"]["work_seconds"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
