@@ -33,27 +33,51 @@ def _make_landmarks(left_eye_x: float, right_eye_x: float, nose_x: float) -> np.
 
 
 class TestLivenessChallenge(unittest.TestCase):
-    def test_turn_left_completion(self):
+    def test_start_only_picks_head_turn_challenges(self):
+        lc = LivenessChallenge(timeout_sec=8.0)
+        chosen = {lc.start("EMP1", 200.0, now=float(i)) for i in range(60)}
+        self.assertTrue(chosen.issubset({ChallengeType.TURN_LEFT, ChallengeType.TURN_RIGHT}))
+        self.assertNotIn(ChallengeType.MOVE_CLOSER, chosen)
+
+    def test_turn_left_completion_unflipped_default(self):
         lc = LivenessChallenge(timeout_sec=8.0)
         bbox = np.array([100.0, 100.0, 300.0, 300.0])
         with patch("core.liveness.random.choice", return_value=ChallengeType.TURN_LEFT):
-            # Khởi tạo với mặt nhìn thẳng (nose ở giữa 150)
+            # Khởi tạo mặt nhìn thẳng (nose_x=150 -> yaw_ratio=0.0)
             st1 = lc.update("EMP1", _make_landmarks(100.0, 200.0, 150.0), bbox, 720, now=10.0)
             self.assertIsNotNone(st1)
             self.assertFalse(st1.passed)
             self.assertEqual(st1.challenge, ChallengeType.TURN_LEFT)
 
-            # Quay trái: mũi lệch sang trái (nose_x=120 -> yaw_ratio = -0.30 < -0.18)
-            st2 = lc.update("EMP1", _make_landmarks(100.0, 200.0, 120.0), bbox, 720, now=11.0)
+            # Quay trái trên ảnh chưa lật: mũi lệch sang PHẢI ảnh (nose_x=180 -> yaw_ratio=+0.30)
+            st_wrong = lc.update("EMP1", _make_landmarks(100.0, 200.0, 120.0), bbox, 720, now=10.5)
+            self.assertFalse(st_wrong.passed)
+            st2 = lc.update("EMP1", _make_landmarks(100.0, 200.0, 170.0), bbox, 720, now=11.0)
             self.assertTrue(st2.passed)
 
-    def test_turn_right_completion(self):
+    def test_turn_right_completion_unflipped_default(self):
         lc = LivenessChallenge(timeout_sec=8.0)
         bbox = np.array([100.0, 100.0, 300.0, 300.0])
         with patch("core.liveness.random.choice", return_value=ChallengeType.TURN_RIGHT):
             lc.update("EMP1", _make_landmarks(100.0, 200.0, 150.0), bbox, 720, now=10.0)
-            st2 = lc.update("EMP1", _make_landmarks(100.0, 200.0, 180.0), bbox, 720, now=11.0)
+            # Quay phải trên ảnh chưa lật: mũi lệch sang TRÁI ảnh (nose_x=130 -> yaw_ratio=-0.20)
+            st_wrong = lc.update("EMP1", _make_landmarks(100.0, 200.0, 180.0), bbox, 720, now=10.5)
+            self.assertFalse(st_wrong.passed)
+            st2 = lc.update("EMP1", _make_landmarks(100.0, 200.0, 130.0), bbox, 720, now=11.0)
             self.assertTrue(st2.passed)
+
+    def test_mirrored_input_preserves_mirror_direction_and_blocks_static_tilt(self):
+        lc = LivenessChallenge(timeout_sec=8.0, mirrored_input=True)
+        bbox = np.array([100.0, 100.0, 300.0, 300.0])
+        with patch("core.liveness.random.choice", return_value=ChallengeType.TURN_LEFT):
+            # Ảnh tĩnh nghiêng sẵn (nose_x=125 -> yaw_ratio=-0.25) đứng yên sẽ không auto-pass
+            st1 = lc.update("EMP1", _make_landmarks(100.0, 200.0, 125.0), bbox, 720, now=10.0)
+            self.assertFalse(st1.passed)
+            st_still = lc.update("EMP1", _make_landmarks(100.0, 200.0, 125.0), bbox, 720, now=10.5)
+            self.assertFalse(st_still.passed)
+            # Quay thêm rõ rệt mới pass
+            st_move = lc.update("EMP1", _make_landmarks(100.0, 200.0, 118.0), bbox, 720, now=11.0)
+            self.assertTrue(st_move.passed)
 
     def test_move_closer_completion(self):
         lc = LivenessChallenge(timeout_sec=8.0)
