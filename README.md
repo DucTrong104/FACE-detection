@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.1.0-blue.svg" alt="Version">
+  <img src="https://img.shields.io/badge/version-2.0.0-blue.svg" alt="Version">
   <img src="https://img.shields.io/badge/Python-3.11%20%7C%203.12-blue.svg" alt="Python">
   <img src="https://img.shields.io/badge/UI-PySide6-41CD52.svg" alt="PySide6">
   <img src="https://img.shields.io/badge/ONNX_Runtime-CPU_%7C_DirectML-green.svg" alt="ONNX Runtime">
@@ -19,11 +19,11 @@
 
 ## 1. Introduction
 
-**OLPAI** is an AI-powered face recognition and attendance management system designed to identify registered employees in real time and manage attendance through explicit user confirmation.
+This system is an AI-powered face recognition and attendance management application designed to identify registered employees in real time and manage attendance through explicit user confirmation.
 
 The system integrates multi-face detection, facial feature extraction, vector similarity search, liveness challenge-response and attendance management into a unified computer vision pipeline.
 
-OLPAI uses **SCRFD** for face detection, **ArcFace** for face embedding extraction, **Qdrant** for facial vector storage and similarity search, and **SQLite** for attendance records.
+It uses **SCRFD** for face detection, **ArcFace** for face embedding extraction, **Qdrant** for facial vector storage and similarity search, and **SQLite** for attendance records.
 
 The application is designed to run locally on Windows on CPU by default. GPU acceleration through ONNX Runtime DirectML is optional (see [requirements-directml.txt](requirements-directml.txt)).
 
@@ -125,7 +125,7 @@ The application is designed to run locally on Windows on CPU by default. GPU acc
 
 ## 3. System Architecture
 
-OLPAI follows a modular computer vision architecture.
+The system follows a modular computer vision architecture.
 
 ```text
                     WEBCAM INPUT
@@ -199,7 +199,7 @@ OLPAI follows a modular computer vision architecture.
 
 ## 4. AI Models
 
-OLPAI uses the InsightFace `buffalo_l` pretrained model package.
+The system uses the InsightFace `buffalo_l` pretrained model package.
 
 | Model | Purpose |
 |---|---|
@@ -495,7 +495,7 @@ python start.py --visualize
 
 ## 9. Employee Registration
 
-OLPAI provides an employee registration utility.
+The system provides an employee registration utility.
 
 Run:
 
@@ -520,7 +520,7 @@ Adding a new employee does not require retraining the pretrained ArcFace model.
 
 ## 10. Database Design
 
-OLPAI uses two separate data storage systems.
+The system uses two separate data storage systems.
 
 ### Qdrant – Facial Vector Database
 
@@ -595,7 +595,7 @@ Recognition performance depends on camera quality, lighting, face pose, enrollme
 
 ## 12. Performance Architecture
 
-OLPAI separates user interface processing from computationally intensive recognition tasks.
+The system separates user interface processing from computationally intensive recognition tasks.
 
 ### Main Thread
 
@@ -659,7 +659,7 @@ Recommended deployment practices:
 - Define data retention and deletion policies.
 - Restrict access to attendance records and administration functions.
 
-OLPAI is designed for local processing using local model files, Qdrant Local and SQLite. Network behavior should still be audited before making strict claims about zero outbound traffic.
+The system is designed for local processing using local model files, Qdrant Local and SQLite. Network behavior should still be audited before making strict claims about zero outbound traffic.
 
 The admin password protects the PySide6 application only. Anyone who can open a terminal or the project folder can still use the CLI scripts and read the data files.
 
@@ -768,29 +768,29 @@ The system should be tested under real operating conditions before production de
 - [x] Improved Vietnamese text rendering and camera UI handling.
 - [x] Improved error reporting for uncertain data states.
 
-### Version 2.0.0 – Layered Architecture, PySide6 Desktop UI, Generation Storage & Docker Qdrant
+### Version 2.0.0 – Layered PySide6 Desktop UI, Security & Reliability Release (Changes vs v1.6.0)
 
-- [x] **Phase 0 & 1 (`core/`, `application/`):** Generation-based crash-safe employee vector replacement (`employees` + `employees_meta`), cross-process lock, centralized `ResourceContainer` (exclusive camera lease), and clean service layer (`EmployeeService`, `AttendanceService`, `RecognitionService`, `ReportService`, `SystemService`).
-- [x] **Phase 2 (`ui/admin/`):** PySide6 Admin Dashboard, Employee CRUD & async enrollment, Attendance filtering/pagination, CSV report export, and System health settings.
-- [x] **Phase 3 & 4 (`ui/kiosk/`, `application/workers/`):** PySide6 Kiosk mode, background `CameraWorker` (unflipped BGR for AI, mirrored RGB for display, auto-reconnect) & `RecognitionWorker` (40%×55% Priority Zone, hysteresis, 8s liveness challenge), asynchronous startup initialization.
-- [x] **Phase 5 (`deployment/`, `.github/workflows/ci.yml`):** Pinned Qdrant `v1.20.1` Docker Compose (`127.0.0.1` loopback-only binding, named volume, `/readyz` healthcheck) and GitHub Actions CI (offscreen UI tests, repo biometric-leak hygiene check, live Qdrant server integration job).
-- [x] **Phase 6 (`docs/`, `evaluation/`):** Complete operational, architecture, backup/restore, threshold calibration (`select_threshold.py`), and model FPS benchmark (`benchmark_models.py`) tooling & documentation.
+#### Architecture & Desktop Application (Phases 0–4)
+- [x] **Layered Architecture (`core/`, `application/`, `ui/`):** Separated backend services (`EmployeeService`, `AttendanceService`, `RecognitionService`, `ReportService`, `SystemService`) and centralized shared resources (`ResourceContainer` with exclusive camera lease and thread-safe Qdrant locking).
+- [x] **Enterprise Desktop UI (PySide6, `python -m ui.app`):** Replaced legacy Tkinter/OpenCV scripts as the primary interface with a dark-themed Admin Dashboard (6 pages + async backend startup + non-blocking enrollment) and Kiosk attendance view (`CameraWorker` + `RecognitionWorker`).
+- [x] **Generation-Based Crash-Safe Storage:** Atomic vector replacement (`employees` + `employees_meta`) with digest verification, cross-process file lock, and safe recovery instead of destructive in-place re-registration.
 
-### Version 2.1.0 – Security, Correctness and Speed Fixes
+#### Security, Correctness & Performance Fixes vs v1.6.0
+- [x] **Password-Protected Admin Area:** `scrypt`-hashed admin password prompt with temporary lockout after repeated failures (`auth_service.py`, `auth_dialog.py`).
+- [x] **Hardened Anti-Spoofing & Liveness:** Replaced `MOVE_CLOSER` with a two-step randomized head-turn challenge (returning to center in between, temporary lock on repeated wrong turns) plus optional passive MiniFASNet anti-spoofing (`ANTISPOOF_ENABLED`, `ANTISPOOF_THRESHOLD`).
+- [x] **Unflipped AI Inference & Liveness Grace Frames:** Feeds unflipped BGR frames to SCRFD/ArcFace (mirroring display + bounding boxes/landmarks only) and tolerates transient face drops without premature liveness resets.
+- [x] **Stricter Enrollment Quality & Identity Integrity:** Rejects blurry photos (`core/face_quality.py`), rejects mismatched faces of different people under the same employee ID, blocks registering one face under two IDs, and provides a duplicate-face scan utility.
+- [x] **Camera Resolution & Error Handling:** Applies configured `FRAME_WIDTH` × `FRAME_HEIGHT` (`1280×720`) on Kiosk camera open; propagates AI detector runtime failures instead of misreporting them as "no face".
+- [x] **Attendance, Overnight Shift & Vietnamese Search Fixes:** Added `MAX_SHIFT_HOURS` / overnight shift handling so forgotten check-outs do not block the next morning; fixed Vietnamese case-insensitive search (`"Đức"`, `"đức"`, `"duc"`) in SQLite queries.
+- [x] **Crash-Safe Backup & Restore:** Removes stale SQLite `-wal` / `-shm` sidecar files during restore and aborts backup cleanly when Cancel is clicked in folder selection.
+- [x] **Responsive UI & Faster Matching:** Moved AI inference out of `qdrant_lock` so Admin UI stays responsive during enrollment; added recognition metadata snapshot cache, thread-safe Qdrant client locking, and lighter default detector input.
 
-- [x] Password-protected admin area.
-- [x] Passive anti-spoofing and a two-step randomized head-turn challenge.
-- [x] Duplicate-face scan for existing data.
-- [x] Enrollment rejects blurry photos and photos of different people under one ID.
-- [x] Vietnamese search ("Đức", "đức", "duc").
-- [x] Forgotten check-out no longer blocks the next morning (`MAX_SHIFT_HOURS`, default 12).
-- [x] SQLite restore is correct after a crash (stale WAL removed).
-- [x] AI model failures are reported instead of shown as "no face".
-- [x] Admin UI no longer freezes during enrollment.
-- [x] Faster matching with many employees; lighter detector input by default.
+#### Infrastructure, Docker & Documentation (Phases 5–6)
+- [x] **Docker Qdrant & Hardened CI:** Added Qdrant `v1.20.1` Docker Compose (`127.0.0.1` loopback-only binding, `/readyz` healthcheck) and GitHub Actions CI (`test` + live `qdrant-integration` + biometric-leak hygiene check).
+- [x] **Complete Operations & Calibration Guides:** Updated installation, architecture, operations, backup/restore, Docker deployment, and threshold evaluation (`select_threshold.py`, `benchmark_models.py`) documentation.
 
-**Testing status (v2.1.0):**
-- **217 automated tests** (`pytest tests -v`), covering core recognition, generation-based crash-safe storage, multi-face sessions, workers, offscreen PySide6 Admin & Kiosk UIs, failure modes, and live Qdrant `v1.20.1` server integration.
+**Testing status (v2.0.0):**
+- **217 automated tests** (`214` offline unit/UI/failure tests + `3` live Qdrant `v1.20.1` server integration tests), verified locally and on GitHub Actions CI.
 
 ### Documentation (Phase 5 & Phase 6)
 
@@ -815,9 +815,9 @@ The system should be tested under real operating conditions before production de
 
 ## 16. Version
 
-**Current Version:** v2.1.0  
-**Release:** Layered Enterprise Desktop UI (PySide6), Generation Storage & Docker Qdrant  
-**Branches:** `release/2.0.0` / `release/develop`  
+**Current Version:** v2.0.0  
+**Release:** Layered PySide6 Desktop UI, Security & Correctness Fixes, Generation Storage & Docker Qdrant  
+**Branch:** `main`  
 **Repository:** https://github.com/DucTrong104/FACE-detection
 
 ---
@@ -833,14 +833,14 @@ The license for this repository and the licensing terms of third-party dependenc
 
 ## 18. Author
 
-**OLPAI – Face Recognition & Automated Attendance System**
+**Face Recognition & Automated Attendance System**
 
 GitHub: https://github.com/DucTrong104
 
 ---
 
 <p align="center">
-  <strong>OLPAI v2.1.0</strong>
+  <strong>Face Recognition & Automated Attendance System v2.0.0</strong>
   <br>
   AI-powered attendance automation.
 </p>
@@ -923,6 +923,6 @@ The v1.5.1 unit test suite includes tests for:
 - Liveness identity and bounding-box validation.
 - Database error handling.
 
-**Latest reported result (v2.1.0):** 217 automated tests passed (`pytest tests -v`), plus GitHub Actions CI verification.
+**Latest reported result (v2.0.0):** 217 automated tests passed (`pytest tests -v`), plus GitHub Actions CI verification.
 
 Hardware-level multi-face camera validation and real-dataset FAR/FRR/EER benchmark reporting remain recommended for deployment sign-off.
