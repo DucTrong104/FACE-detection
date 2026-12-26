@@ -2,6 +2,7 @@
 Quản lý cấu hình toàn bộ hệ thống từ file .env
 """
 
+import ntpath
 import os
 import sys
 import tempfile
@@ -54,7 +55,8 @@ def resolve_data_dir(
     explicit = (env_map.get("OLPAI_DATA_DIR") or env_map.get("DATA_DIR") or "").strip()
     if explicit:
         p = Path(explicit)
-        return p if p.is_absolute() else (BASE_DIR / p).resolve()
+        is_abs = p.is_absolute() or (plat == "nt" and ntpath.isabs(explicit))
+        return p if is_abs else (BASE_DIR / p).resolve()
 
     if frozen and plat == "nt":
         local_app = (env_map.get("LOCALAPPDATA") or "").strip()
