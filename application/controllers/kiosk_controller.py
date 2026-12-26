@@ -172,6 +172,26 @@ class KioskController:
         except Exception:
             return False
 
+    def refresh_backend_status(self, error_detail: Optional[str] = None) -> None:
+        """Cập nhật trạng thái sẵn sàng backend khi ResourceContainer khởi tạo xong trên luồng nền."""
+        changed = False
+        with self._lock:
+            if self.is_backend_ready():
+                if self._backend_error is not None and self._backend_error.code == WorkerErrorCode.BACKEND_NOT_INITIALIZED:
+                    self._backend_error = None
+                    changed = True
+            elif error_detail:
+                self._backend_error = WorkerErrorEvent(
+                    code=WorkerErrorCode.BACKEND_NOT_INITIALIZED,
+                    detail=error_detail,
+                    recoverable=True,
+                    timestamp=time.time(),
+                )
+                changed = True
+            ui_state = self._build_ui_state_locked() if changed else None
+        if ui_state is not None:
+            self._emit_state(ui_state)
+
     def get_ui_state(self) -> KioskUIState:
         with self._lock:
             return self._build_ui_state_locked(bump_version=False)

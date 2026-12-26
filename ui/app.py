@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from loguru import logger
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from application.resources.resource_container import ResourceContainer
@@ -60,6 +61,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     """Desktop entry point."""
     app, window = create_application(argv=argv)
     window.show()
+    QTimer.singleShot(0, window.start_backend_async)
     return app.exec()
 
 
