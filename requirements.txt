@@ -7,7 +7,7 @@ onnxruntime>=1.16.0         # Chạy model ONNX trên CPU
 # ==============================
 # Vector Database
 # ==============================
-qdrant-client>=1.7.0        # Qdrant Python client
+qdrant-client>=1.19.0,<1.22.0  # Qdrant Python client (khớp server qdrant/qdrant:v1.20.x, lệch tối đa 1 minor)
 
 # ==============================
 # Computer Vision

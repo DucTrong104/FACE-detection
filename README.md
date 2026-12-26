@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/Python-3.12-blue.svg" alt="Python">
   <img src="https://img.shields.io/badge/ONNX_Runtime-DirectML-green.svg" alt="ONNX Runtime">
   <img src="https://img.shields.io/badge/Platform-Windows-lightgrey.svg" alt="Platform">
-  <img src="https://img.shields.io/badge/Tests-39%20Passed-brightgreen.svg" alt="Tests">
+  <img src="https://img.shields.io/badge/Tests-pytest%20%2B%20CI-brightgreen.svg" alt="Tests">
 </p>
 
 ---
@@ -243,9 +243,18 @@ The employee selects CHECK_IN or CHECK_OUT. The system revalidates identity cont
 ## 5. Project Structure
 
 ```text
-face_recognition_pipeline/
+FACE-detection/
 │
-├── core/
+├── .github/workflows/
+│   └── ci.yml               # GitHub Actions CI (unit tests + Qdrant integration)
+│
+├── application/             # Orchestration layer
+│   ├── controllers/         # AdminController, KioskController
+│   ├── resources/           # ResourceContainer (shared DB, pipeline, camera lease)
+│   ├── services/            # Attendance, Employee, Recognition, Report, System
+│   └── workers/             # CameraWorker, RecognitionWorker, ReportWorker
+│
+├── core/                    # Core AI & storage layer
 │   ├── __init__.py
 │   ├── attendance_db.py
 │   ├── attendance_session.py
@@ -258,12 +267,34 @@ face_recognition_pipeline/
 │   ├── liveness.py
 │   ├── pipeline.py
 │   ├── resource_monitor.py
-│   ├── test_stability.py
-│   ├── test_v151_multiface_intent.py
+│   ├── validation.py
 │   ├── vector_store.py
 │   └── vector_visualizer.py
 │
-├── evaluation/
+├── ui/                      # PySide6 Desktop UI (Admin + Kiosk + Theme)
+│   ├── admin/
+│   ├── components/
+│   ├── kiosk/
+│   └── theme/
+│
+├── deployment/              # Phase 5: Qdrant Docker Compose
+│   ├── docker-compose.yml
+│   ├── .env.example
+│   └── README.md
+│
+├── docs/                    # Phase 6: Operational & handover documentation
+│   ├── installation.md
+│   ├── architecture.md
+│   ├── operations.md
+│   ├── backup_restore.md
+│   └── handover.md
+│
+├── evaluation/              # Offline evaluation & benchmarking
+│   ├── analyze_similarity.py
+│   ├── benchmark_models.py
+│   ├── calculate_metrics.py
+│   ├── evaluate_recognition.py
+│   ├── select_threshold.py
 │   └── README.md
 │
 ├── scripts/
@@ -272,24 +303,18 @@ face_recognition_pipeline/
 │   ├── test_camera.py
 │   └── visualize_pipeline.py
 │
-├── models/
-│   └── models/
-│       └── buffalo_l/
-│           ├── det_10g.onnx
-│           ├── w600k_r50.onnx
-│           ├── 1k3d68.onnx
-│           ├── 2d106det.onnx
-│           └── genderage.onnx
+├── tests/                   # Unit, integration, and failure-mode tests
 │
-├── data/
-│   └── attendance.db
-│
-├── qdrant_storage/
-│
-├── backups/
-│
+├── models/                  # Local runtime asset (git-ignored)
+├── data/                    # Local runtime asset (git-ignored)
+├── qdrant_storage/          # Local runtime asset (git-ignored)
+├── backups/                 # Local runtime asset (git-ignored)
+├── .env.example
 ├── .gitignore
 ├── requirements.txt
+├── requirements-ui.txt
+├── requirements-dev.txt
+├── requirements-docker.txt
 ├── README.md
 └── start.py
 ```
@@ -701,6 +726,15 @@ The system should be tested under real operating conditions before production de
 - Production-grade presentation attack detection is not implemented.
 - Authentication, RBAC and automated privacy controls remain future work.
 
+### Documentation (Phase 5 & Phase 6)
+
+- [Installation Guide](docs/installation.md)
+- [Architecture Overview](docs/architecture.md)
+- [Operations & Troubleshooting](docs/operations.md)
+- [Backup & Restore (SQLite + Qdrant)](docs/backup_restore.md)
+- [Handover & Definition of Done](docs/handover.md)
+- [Docker Qdrant Deployment](deployment/README.md)
+
 ### Future Development
 
 - [ ] Independent recognition benchmark and threshold calibration.
@@ -715,9 +749,8 @@ The system should be tested under real operating conditions before production de
 
 ## 16. Version
 
-**Current Version:** v1.6.0
-**Release:** Employee Management, Data Integrity & Testing Improvements
-**Branch:** `main`
+**Current Version:** v1.6.0 (Phase 5 & 6 Infrastructure / QA / Docs)  
+**Branch:** `release/develop` (feature branch: `feat/phase5-docker-qdrant`)  
 **Repository:** https://github.com/DucTrong104/FACE-detection
 
 ---
