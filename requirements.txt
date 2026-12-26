@@ -1,7 +1,10 @@
+# -*- coding: utf-8 -*-
+# [FIX] Khai báo coding utf-8 ở dòng đầu để pip trên Windows (cp1252) không lỗi UnicodeDecodeError.
 # ==============================
 # Face Detection & Recognition
 # ==============================
-insightface>=0.7.3          # SCRFD + ArcFace (buffalo_l)
+insightface>=0.7.3          # SCRFD + ArcFace (buffalo_l / buffalo_s)
+# [NOTE] Mặc định chạy CPU/DirectML. Nếu dùng GPU NVIDIA (CUDA), gỡ onnxruntime trước rồi cài onnxruntime-gpu (không cài cả hai cùng lúc).
 onnxruntime>=1.16.0         # Chạy model ONNX trên CPU
 
 # ==============================
@@ -15,6 +18,8 @@ qdrant-client>=1.19.0,<1.22.0  # Qdrant Python client (khớp server qdrant/qdra
 opencv-python>=4.8.0        # Đọc camera và xử lý ảnh
 numpy>=1.24.0               # Xử lý vector và ma trận
 Pillow>=10.0.0              # Đọc/ghi ảnh
+# [FIX] Bổ sung scikit-image: được core/face_recognizer.py dùng để align_face() và start.py --check bắt buộc kiểm tra.
+scikit-image>=0.21.0        # Căn chỉnh khuôn mặt (SimilarityTransform)
 
 # ==============================
 # Utilities

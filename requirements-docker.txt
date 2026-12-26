@@ -1,10 +1,13 @@
-# Headless Docker backend dependencies (no PySide6 GUI, uses opencv-python-headless)
+# -*- coding: utf-8 -*-
+# Headless Docker & CI backend dependencies (no PySide6 GUI, uses opencv-python-headless)
 insightface>=0.7.3
 onnxruntime>=1.16.0
 qdrant-client>=1.19.0,<1.22.0
 opencv-python-headless>=4.8.0
 numpy>=1.24.0
 Pillow>=10.0.0
+# [FIX] Bổ sung tường minh scikit-image để start.py --check và face_recognizer.align_face() luôn nhất quán trên CI/Docker.
+scikit-image>=0.21.0
 python-dotenv>=1.0.0
 loguru>=0.7.0
 pydantic>=2.0.0

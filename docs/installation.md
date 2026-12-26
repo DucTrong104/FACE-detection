@@ -13,7 +13,7 @@
 ```cmd
 git clone https://github.com/DucTrong104/FACE-detection.git
 cd FACE-detection
-git checkout release/develop
+git checkout release/2.0.0
 
 python -m venv .venv
 .venv\Scripts\activate
@@ -28,7 +28,7 @@ python -m venv .venv
 | `requirements-dev.txt` | Đầy đủ UI + `pytest` (dùng khi phát triển/kiểm thử) | `pip install -r requirements-dev.txt` |
 | `requirements-docker.txt` | Headless backend (không GUI, `opencv-python-headless`) | `pip install -r requirements-docker.txt` |
 
-> Nếu gặp lỗi `UnicodeDecodeError` khi pip đọc file trên Windows, chạy `set PYTHONUTF8=1` trước lệnh `pip install`.  
+> Tất cả các tệp `requirements*.txt` đã được khai báo `# -*- coding: utf-8 -*-` để tương thích trực tiếp với `pip` trên Windows CMD/PowerShell.  
 > Nếu dùng GPU NVIDIA CUDA, gỡ `onnxruntime` trước rồi cài `onnxruntime-gpu` — **không cài cả hai cùng lúc**.
 
 ## 4. Cấu hình `.env`
@@ -53,10 +53,11 @@ docker compose -f deployment/docker-compose.yml ps
 
 Chi tiết xem tại [deployment/README.md](../deployment/README.md).
 
-## 6. Kiểm tra môi trường
+## 6. Kiểm tra môi trường & khởi chạy giao diện v2.0
 
 ```cmd
 python start.py --check
+python -m ui.app
 ```
 
 Lần đầu chạy nhận diện hoặc đăng ký, InsightFace sẽ tự tải gói model `buffalo_l` vào thư mục `models/`.

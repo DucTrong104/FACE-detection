@@ -9,17 +9,18 @@ docker compose -f deployment/docker-compose.yml up -d
 docker compose -f deployment/docker-compose.yml ps
 ```
 
-Sau đó bật ứng dụng:
+Sau đó bật ứng dụng Desktop v2.0 (**PySide6 — Admin + Kiosk Camera**):
 
 ```cmd
 .venv\Scripts\activate
 python start.py --check
-python start.py
+python -m ui.app
 ```
 
-Các lệnh CLI tiện ích khác:
+Các lệnh CLI & launcher phụ trợ (`start.py`):
 
 ```cmd
+python start.py                 :: Mở menu gọn legacy (Tkinter)
 python start.py --list          :: Xem danh sách nhân viên đã đăng ký
 python start.py --register      :: Đăng ký nhân viên qua camera
 python start.py --attendance    :: Xem bảng chấm công hôm nay (GMT+7)
