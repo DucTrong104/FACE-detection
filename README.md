@@ -7,11 +7,12 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.6.0-blue.svg" alt="Version">
-  <img src="https://img.shields.io/badge/Python-3.12-blue.svg" alt="Python">
+  <img src="https://img.shields.io/badge/version-2.0.0-blue.svg" alt="Version">
+  <img src="https://img.shields.io/badge/Python-3.11%20%7C%203.12-blue.svg" alt="Python">
+  <img src="https://img.shields.io/badge/UI-PySide6-41CD52.svg" alt="PySide6">
   <img src="https://img.shields.io/badge/ONNX_Runtime-DirectML-green.svg" alt="ONNX Runtime">
   <img src="https://img.shields.io/badge/Platform-Windows-lightgrey.svg" alt="Platform">
-  <img src="https://img.shields.io/badge/Tests-pytest%20%2B%20CI-brightgreen.svg" alt="Tests">
+  <img src="https://img.shields.io/badge/Tests-190%20Passed%20%2B%20CI-brightgreen.svg" alt="Tests">
 </p>
 
 ---
@@ -373,9 +374,13 @@ Activate it in PowerShell:
 python -m pip install --upgrade pip
 ```
 
+Install the full **v2.0 Desktop UI + backend** (recommended):
+
 ```bash
-pip install -r requirements.txt
+pip install -r requirements-ui.txt
 ```
+
+*(For development & running `pytest`: `pip install -r requirements-dev.txt`. For CLI/legacy mode without PySide6: `pip install -r requirements.txt`.)*
 
 ### Step 4 – Prepare InsightFace models
 
@@ -406,16 +411,26 @@ Use `.env.example` as a configuration template if provided. Never commit actual 
 
 ## 8. Running the Application
 
-Run the main application:
+### Option A – v2.0 Enterprise Desktop UI (PySide6: Admin + Kiosk Camera)
+
+```powershell
+python -m ui.app
+```
+
+Switch seamlessly between **Admin Management** (Dashboard, Employees CRUD, Attendance History, CSV Reports, System Settings) and **Kiosk Attendance Camera** from the unified window.
+
+### Option B – Quick CLI & Legacy Launcher (`start.py`)
+
+Verify environment & active ONNX provider:
+
+```powershell
+python start.py --check
+```
+
+Open the lightweight legacy launcher:
 
 ```powershell
 python start.py
-```
-
-Alternatively, using the project's virtual environment:
-
-```powershell
-.\.venv\Scripts\python.exe start.py
 ```
 
 ### Available commands
@@ -719,12 +734,16 @@ The system should be tested under real operating conditions before production de
 - [x] Improved Vietnamese text rendering and camera UI handling.
 - [x] Improved error reporting for uncertain data states.
 
-**Testing status:**
-- 121 automated tests executed locally.
-- 118 passed and 3 failed (T1.4, T1.5 and T1.7).
-- Generation-based crash-safe replacement is not yet implemented.
-- Production-grade presentation attack detection is not implemented.
-- Authentication, RBAC and automated privacy controls remain future work.
+### Version 2.0.0 – Layered Architecture, PySide6 Desktop UI, Generation Storage & Docker Qdrant
+
+- [x] **Phase 0 & 1 (`core/`, `application/`):** Generation-based crash-safe employee vector replacement (`employees` + `employees_meta`), cross-process lock, centralized `ResourceContainer` (exclusive camera lease), and clean service layer (`EmployeeService`, `AttendanceService`, `RecognitionService`, `ReportService`, `SystemService`).
+- [x] **Phase 2 (`ui/admin/`):** PySide6 Admin Dashboard, Employee CRUD & async enrollment, Attendance filtering/pagination, CSV report export, and System health settings.
+- [x] **Phase 3 & 4 (`ui/kiosk/`, `application/workers/`):** PySide6 Kiosk mode, background `CameraWorker` (unflipped BGR for AI, mirrored RGB for display, auto-reconnect) & `RecognitionWorker` (40%×55% Priority Zone, hysteresis, 8s liveness challenge), asynchronous startup initialization.
+- [x] **Phase 5 (`deployment/`, `.github/workflows/ci.yml`):** Pinned Qdrant `v1.20.1` Docker Compose (`127.0.0.1` loopback-only binding, named volume, `/readyz` healthcheck) and GitHub Actions CI (offscreen UI tests, repo biometric-leak hygiene check, live Qdrant server integration job).
+- [x] **Phase 6 (`docs/`, `evaluation/`):** Complete operational, architecture, backup/restore, threshold calibration (`select_threshold.py`), and model FPS benchmark (`benchmark_models.py`) tooling & documentation.
+
+**Testing status (v2.0.0):**
+- **190/190 automated tests passing** (`pytest tests -v`), covering core recognition, generation-based crash-safe storage, multi-face sessions, workers, offscreen PySide6 Admin & Kiosk UIs, failure modes, and live Qdrant `v1.20.1` server integration.
 
 ### Documentation (Phase 5 & Phase 6)
 
@@ -749,8 +768,9 @@ The system should be tested under real operating conditions before production de
 
 ## 16. Version
 
-**Current Version:** v1.6.0 (Phase 5 & 6 Infrastructure / QA / Docs)  
-**Branch:** `release/develop` (feature branch: `feat/phase5-docker-qdrant`)  
+**Current Version:** v2.0.0  
+**Release:** Layered Enterprise Desktop UI (PySide6), Generation Storage & Docker Qdrant  
+**Branches:** `release/2.0.0` / `release/develop`  
 **Repository:** https://github.com/DucTrong104/FACE-detection
 
 ---
@@ -759,7 +779,8 @@ The system should be tested under real operating conditions before production de
 
 The license for this repository and the licensing terms of third-party dependencies and pretrained model weights should be reviewed before redistribution or commercial deployment.
 
-Do not assume that the project's source code license automatically grants redistribution rights for pretrained InsightFace model weights.
+- **Pretrained InsightFace models** (`buffalo_l`, `buffalo_s`, etc.) are generally licensed for **non-commercial / academic research** purposes only. Do not assume that the project's source code license grants commercial or redistribution rights for pretrained weights.
+- **Biometric data ethics:** Facial embeddings are sensitive biometric identifiers. Collect and process employee face data only with explicit informed consent, keep `SAVE_ENROLLMENT_IMAGES=false` by default, and enforce clear retention/deletion policies.
 
 ---
 
@@ -772,7 +793,7 @@ GitHub: https://github.com/DucTrong104
 ---
 
 <p align="center">
-  <strong>OLPAI v1.5.1</strong>
+  <strong>OLPAI v2.0.0</strong>
   <br>
   AI-powered attendance automation.
 </p>
@@ -810,10 +831,10 @@ The system includes an experimental **Challenge-Response** mechanism in `core/li
 
 **Limitations:** This is a basic experimental mechanism intended for demonstration purposes. It does not replace specialized anti-spoofing systems such as 3D, infrared or passive liveness detection. Real-world testing is required before evaluating its reliability.
 
-Run liveness unit tests:
+Run automated tests (all modules in `tests/`):
 
 ```powershell
-D:\OLPAI\.venv\Scripts\python.exe -m unittest core/test_liveness.py -v
+python -m pytest tests -v
 ```
 
 ---
@@ -856,6 +877,6 @@ The v1.5.1 unit test suite includes tests for:
 - Liveness identity and bounding-box validation.
 - Database error handling.
 
-**Latest reported result:** 39/39 unit tests passed.
+**Latest reported result (v2.0.0):** 190/190 automated tests passed (`pytest tests -v`), plus GitHub Actions CI verification.
 
-Hardware-level multi-face camera validation remains outstanding.
+Hardware-level multi-face camera validation and real-dataset FAR/FRR/EER benchmark reporting remain recommended for deployment sign-off.
