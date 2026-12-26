@@ -8,6 +8,7 @@
 .env
 .env.*
 !.env.example
+!deployment/.env.example
 
 # 2. Python cache and compiled files
 __pycache__/
@@ -27,15 +28,19 @@ ENV/
 *.swp
 *.swo
 
-# 5. Database files
+# 5. Database files and backups
 *.db
 *.sqlite
 *.sqlite3
 data/
+backups/
+.registration.lock
 
 # 6. Qdrant vector database
 qdrant_storage/
+qdrant_data/
 storage/
+.lock
 
 # 7. InsightFace pretrained models
 models/models/
@@ -47,9 +52,12 @@ models/models/
 # 8. Model archives
 *.zip
 
-# 9. Logs and temporary files
+# 9. Logs, evaluation outputs, and temporary files
 *.log
 logs/
+evaluation/output/
+evaluation/dataset/
+screenshots/
 tmp/
 temp/
 *.tmp
