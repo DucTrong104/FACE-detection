@@ -313,6 +313,52 @@ class TestGenerationBasedStorage(unittest.TestCase):
             finally:
                 s2.close()
 
+    def test_13_concurrent_reads_and_registrations_thread_safe(self):
+        errors = []
+        stop_evt = threading.Event()
+
+        def _reader():
+            probe = _unit_vec(150)
+            while not stop_evt.is_set():
+                try:
+                    self.store.employee_exists("EMPC00", include_unnormalized=True)
+                    self.store.match_with_status(probe)
+                except Exception as exc:
+                    errors.append(exc)
+                    return
+
+        def _writer(start_idx: int):
+            for offset in range(10):
+                idx = start_idx * 10 + offset
+                try:
+                    ok, msg = self.pipeline.register_employee(
+                        f"EMPR{idx:03d}",
+                        f"Thread Safe {idx}",
+                        images=[],
+                        min_samples=1,
+                        embeddings=[_unit_vec(200 + idx)],
+                    )
+                    if not ok:
+                        errors.append(RuntimeError(msg))
+                except Exception as exc:
+                    errors.append(exc)
+
+        readers = [threading.Thread(target=_reader) for _ in range(2)]
+        writers = [threading.Thread(target=_writer, args=(w,)) for w in range(3)]
+        for r in readers:
+            r.start()
+        for w in writers:
+            w.start()
+        for w in writers:
+            w.join(timeout=15.0)
+            self.assertFalse(w.is_alive())
+        stop_evt.set()
+        for r in readers:
+            r.join(timeout=5.0)
+            self.assertFalse(r.is_alive())
+
+        self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

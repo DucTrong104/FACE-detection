@@ -1,19 +1,25 @@
 """Admin Dashboard controller sharing the single ResourceContainer."""
 
-from typing import Any, Dict, List, Optional
+import threading
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
 
+import cv2
 import numpy as np
 
 from application.resources.resource_container import ResourceContainer
 from application.services.employee_service import EmployeeService
-from application.services.models import EmployeeSummary, ServiceResult
+from application.services.models import EmployeeSummary, ServiceResult, SystemHealth
 from application.services.report_service import ReportService
 from application.services.system_service import SystemService
 from application.workers.report_worker import ReportWorker
+from core.attendance_db import _fmt_duration, _today_vn
+from core.config import config
+from core.validation import normalize_employee_id as _normalize_employee_id
 
 
 class AdminController:
-    """Controller cho màn hình Admin Dashboard (quản lý nhân viên & báo cáo chấm công)."""
+    """Controller cho màn hình Admin Dashboard (quản lý nhân viên, chấm công, báo cáo CSV & hệ thống)."""
 
     def __init__(self, resources: ResourceContainer):
         self.resources = resources
@@ -21,33 +27,80 @@ class AdminController:
         self.employees = EmployeeService(resources)
         self.reports = ReportService(resources)
         self.report_worker = ReportWorker(self.reports)
+        self._bg_threads: List[threading.Thread] = []
+        self._thread_lock = threading.Lock()
+
+    # ------------------------------------------------------------------
+    # Pure UI Helpers (giữ ui/admin/ không import trực tiếp core/ hay cv2)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def today_vn() -> str:
+        return _today_vn()
+
+    @staticmethod
+    def format_duration(seconds: int) -> str:
+        return _fmt_duration(max(0, int(seconds or 0)))
+
+    @staticmethod
+    def normalize_employee_id(raw_id: str) -> str:
+        return _normalize_employee_id(raw_id)
+
+    @staticmethod
+    def get_runtime_config() -> Dict[str, Any]:
+        """Trả về snapshot cấu hình chỉ đọc cho các trang Nhận diện & Cài đặt."""
+        return {
+            "model": str(config.INSIGHTFACE_MODEL),
+            "active_provider": str(config.ACTIVE_PROVIDER),
+            "providers": list(config.PROVIDERS),
+            "embedding_dim": int(config.EMBEDDING_DIM),
+            "similarity_threshold": float(config.SIMILARITY_THRESHOLD),
+            "ambiguity_gap": float(config.AMBIGUITY_GAP),
+            "top_k": int(config.TOP_K),
+            "det_size": int(config.DET_SIZE),
+            "det_thresh": float(config.DET_THRESH),
+            "data_dir": str(config.DATA_DIR),
+            "qdrant_mode": str(config.QDRANT_MODE),
+            "qdrant_local_path": str(config.QDRANT_LOCAL_PATH),
+            "qdrant_collection": str(config.QDRANT_COLLECTION),
+            "model_dir": str(config.MODEL_DIR),
+            "logs_dir": str(config.LOGS_DIR),
+            "camera_source": str(config.CAMERA_SOURCE),
+            "frame_width": int(config.FRAME_WIDTH),
+            "frame_height": int(config.FRAME_HEIGHT),
+        }
+
+    @staticmethod
+    def load_image_file(path: str) -> Optional[np.ndarray]:
+        """Đọc ảnh hỗ trợ đường dẫn Unicode (tiếng Việt) trên Windows."""
+        try:
+            raw = np.fromfile(path, dtype=np.uint8)
+            if raw.size == 0:
+                return None
+            return cv2.imdecode(raw, cv2.IMREAD_COLOR)
+        except Exception:
+            return None
+
+    # ------------------------------------------------------------------
+    # System / Health / Backup
+    # ------------------------------------------------------------------
+
+    @property
+    def is_initialized(self) -> bool:
+        return bool(getattr(self.resources, "is_initialized", False))
+
+    def health_check(self) -> ServiceResult[SystemHealth]:
+        return self.system.health_check()
+
+    def backup_database(self, backup_dir: Optional[Path] = None) -> ServiceResult[Path]:
+        return self.system.backup_database(backup_dir=backup_dir)
+
+    # ------------------------------------------------------------------
+    # Dashboard & Attendance Reports
+    # ------------------------------------------------------------------
 
     def get_dashboard_summary(self, target_date: Optional[str] = None) -> ServiceResult[Dict[str, Any]]:
         return self.reports.get_dashboard_summary(target_date=target_date)
-
-    def list_employees(self) -> ServiceResult[List[EmployeeSummary]]:
-        return self.employees.list_employees()
-
-    def register_employee(
-        self,
-        employee_id: str,
-        full_name: str,
-        images: List[np.ndarray],
-        min_samples: int = 1,
-        embeddings: Optional[List[np.ndarray]] = None,
-        replace_existing: bool = False,
-    ) -> ServiceResult[Dict[str, Any]]:
-        return self.employees.register_employee(
-            employee_id=employee_id,
-            full_name=full_name,
-            images=images,
-            min_samples=min_samples,
-            embeddings=embeddings,
-            replace_existing=replace_existing,
-        )
-
-    def delete_employee(self, employee_id: str) -> ServiceResult[Dict[str, Any]]:
-        return self.employees.delete_employee(employee_id=employee_id)
 
     def query_attendance(
         self,
@@ -58,6 +111,24 @@ class AdminController:
         page_size: int = 200,
     ) -> ServiceResult[Dict[str, Any]]:
         return self.reports.query_attendance(
+            start_date=start_date,
+            end_date=end_date,
+            search=search,
+            page=page,
+            page_size=page_size,
+        )
+
+    def query_attendance_async(
+        self,
+        callback: Callable[[ServiceResult[Any]], None],
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        search: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 200,
+    ) -> threading.Thread:
+        return self.report_worker.run_query_async(
+            callback=callback,
             start_date=start_date,
             end_date=end_date,
             search=search,
@@ -78,3 +149,136 @@ class AdminController:
             end_date=end_date,
             search=search,
         )
+
+    def export_attendance_csv_async(
+        self,
+        output_path: str,
+        callback: Callable[[ServiceResult[int]], None],
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> threading.Thread:
+        return self.report_worker.run_export_async(
+            output_path=output_path,
+            callback=callback,
+            start_date=start_date,
+            end_date=end_date,
+            search=search,
+        )
+
+    # ------------------------------------------------------------------
+    # Employee CRUD
+    # ------------------------------------------------------------------
+
+    def validate_employee_input(
+        self,
+        employee_id: str,
+        full_name: str,
+        samples: int = 1,
+    ) -> ServiceResult[str]:
+        return self.employees.validate_employee_input(
+            employee_id=employee_id,
+            full_name=full_name,
+            samples=samples,
+        )
+
+    def list_employees(self) -> ServiceResult[List[EmployeeSummary]]:
+        return self.employees.list_employees()
+
+    def get_employee_detail(self, employee_id: str) -> ServiceResult[Dict[str, Any]]:
+        return self.employees.get_employee_detail(employee_id=employee_id)
+
+    def register_employee(
+        self,
+        employee_id: str,
+        full_name: str,
+        images: List[np.ndarray],
+        min_samples: int = 1,
+        embeddings: Optional[List[np.ndarray]] = None,
+        replace_existing: bool = False,
+    ) -> ServiceResult[Dict[str, Any]]:
+        return self.employees.register_employee(
+            employee_id=employee_id,
+            full_name=full_name,
+            images=images,
+            min_samples=min_samples,
+            embeddings=embeddings,
+            replace_existing=replace_existing,
+        )
+
+    def replace_employee(
+        self,
+        employee_id: str,
+        full_name: str,
+        images: List[np.ndarray],
+        min_samples: int = 1,
+        embeddings: Optional[List[np.ndarray]] = None,
+    ) -> ServiceResult[Dict[str, Any]]:
+        return self.employees.replace_employee(
+            employee_id=employee_id,
+            full_name=full_name,
+            images=images,
+            min_samples=min_samples,
+            embeddings=embeddings,
+        )
+
+    def _run_bg(self, name: str, fn: Callable[[], None]) -> threading.Thread:
+        t = threading.Thread(target=fn, daemon=True, name=name)
+        with self._thread_lock:
+            self._bg_threads = [x for x in self._bg_threads if x.is_alive()]
+            self._bg_threads.append(t)
+        t.start()
+        return t
+
+    def register_employee_async(
+        self,
+        employee_id: str,
+        full_name: str,
+        image_paths: List[str],
+        callback: Callable[[ServiceResult[Dict[str, Any]]], None],
+        min_samples: int = 1,
+        replace_existing: bool = False,
+    ) -> threading.Thread:
+        """Đọc ảnh và đăng ký/thay thế nhân viên trên luồng nền để không treo UI thread."""
+        def _task() -> None:
+            images: List[np.ndarray] = []
+            bad_files: List[str] = []
+            for p in image_paths:
+                img = self.load_image_file(p)
+                if img is None:
+                    bad_files.append(Path(p).name)
+                else:
+                    images.append(img)
+            if bad_files:
+                callback(ServiceResult.failure(
+                    "INVALID_IMAGE",
+                    f"Không thể đọc các file ảnh: {', '.join(bad_files)}",
+                ))
+                return
+            if not images:
+                callback(ServiceResult.failure("NO_IMAGES", "Không có ảnh hợp lệ để đăng ký."))
+                return
+            if replace_existing:
+                res = self.replace_employee(
+                    employee_id=employee_id,
+                    full_name=full_name,
+                    images=images,
+                    min_samples=min_samples,
+                )
+            else:
+                res = self.register_employee(
+                    employee_id=employee_id,
+                    full_name=full_name,
+                    images=images,
+                    min_samples=min_samples,
+                )
+            callback(res)
+
+        return self._run_bg("EmployeeRegisterWorker", _task)
+
+    def delete_employee(
+        self,
+        employee_id: str,
+        data_dir: Optional[str] = None,
+    ) -> ServiceResult[Dict[str, Any]]:
+        return self.employees.delete_employee(employee_id=employee_id, data_dir=data_dir)

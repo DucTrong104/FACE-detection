@@ -262,6 +262,15 @@ class VectorStore:
     def __init__(self):
         self._client = None
         self._initialized = False
+        self._client_lock = threading.RLock()
+
+    def _get_client_lock(self) -> threading.RLock:
+        """Trả về khóa RLock bảo vệ thao tác Qdrant client nội bộ (hỗ trợ cả __new__)."""
+        lock = getattr(self, "_client_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._client_lock = lock
+        return lock
 
     def initialize(self) -> None:
         """
@@ -270,72 +279,74 @@ class VectorStore:
           - memory : chỉ trong RAM, mất khi tắt           ← test nhanh
           - server : kết nối Docker/server                ← production
         """
-        if self._initialized:
-            return
+        with self._get_client_lock():
+            if self._initialized:
+                return
 
-        try:
-            from qdrant_client import QdrantClient
-            import os
+            try:
+                from qdrant_client import QdrantClient
+                import os
 
-            mode = config.QDRANT_MODE.lower()
+                mode = config.QDRANT_MODE.lower()
 
-            if mode == "memory":
-                # Chạy trong RAM, không lưu gì ra đĩa
-                self._client = QdrantClient(":memory:")
-                logger.info("Qdrant chạy ở chế độ IN-MEMORY (dữ liệu mất khi tắt)")
+                if mode == "memory":
+                    # Chạy trong RAM, không lưu gì ra đĩa
+                    self._client = QdrantClient(":memory:")
+                    logger.info("Qdrant chạy ở chế độ IN-MEMORY (dữ liệu mất khi tắt)")
 
-            elif mode == "local":
-                # Lưu file trên đĩa tại QDRANT_LOCAL_PATH
-                storage_path = os.path.abspath(config.QDRANT_LOCAL_PATH)
-                os.makedirs(storage_path, exist_ok=True)
-                self._client = QdrantClient(path=storage_path)
-                logger.info(f"Qdrant chạy ở chế độ LOCAL → {storage_path}")
+                elif mode == "local":
+                    # Lưu file trên đĩa tại QDRANT_LOCAL_PATH
+                    storage_path = os.path.abspath(config.QDRANT_LOCAL_PATH)
+                    os.makedirs(storage_path, exist_ok=True)
+                    self._client = QdrantClient(path=storage_path)
+                    logger.info(f"Qdrant chạy ở chế độ LOCAL → {storage_path}")
 
-            else:
-                # Kết nối server (Docker / Qdrant Server)
-                timeout = getattr(config, "QDRANT_TIMEOUT", 10.0)
-                api_key = getattr(config, "QDRANT_API_KEY", None)
-                url = getattr(config, "QDRANT_URL", "")
-                if url:
-                    self._client = QdrantClient(url=url, api_key=api_key, timeout=timeout)
-                    endpoint_label = url
                 else:
-                    self._client = QdrantClient(
-                        host=config.QDRANT_HOST,
-                        port=config.QDRANT_PORT,
-                        api_key=api_key,
-                        timeout=timeout,
-                    )
-                    endpoint_label = f"{config.QDRANT_HOST}:{config.QDRANT_PORT}"
-                self._client.get_collections()  # kiểm tra kết nối khi startup
-                logger.info(f"Qdrant kết nối SERVER tại {endpoint_label}")
+                    # Kết nối server (Docker / Qdrant Server)
+                    timeout = getattr(config, "QDRANT_TIMEOUT", 10.0)
+                    api_key = getattr(config, "QDRANT_API_KEY", None)
+                    url = getattr(config, "QDRANT_URL", "")
+                    if url:
+                        self._client = QdrantClient(url=url, api_key=api_key, timeout=timeout)
+                        endpoint_label = url
+                    else:
+                        self._client = QdrantClient(
+                            host=config.QDRANT_HOST,
+                            port=config.QDRANT_PORT,
+                            api_key=api_key,
+                            timeout=timeout,
+                        )
+                        endpoint_label = f"{config.QDRANT_HOST}:{config.QDRANT_PORT}"
+                    self._client.get_collections()  # kiểm tra kết nối khi startup
+                    logger.info(f"Qdrant kết nối SERVER tại {endpoint_label}")
 
-            logger.success(f"Qdrant sẵn sàng (mode={mode})")
+                logger.success(f"Qdrant sẵn sàng (mode={mode})")
 
-            # Tạo collection nếu chưa có
-            self._ensure_collection()
-            self._initialized = True
+                # Tạo collection nếu chưa có
+                self._ensure_collection()
+                self._initialized = True
 
-        except Exception as e:
-            logger.error(f"Không thể khởi tạo Qdrant: {e}")
-            if config.QDRANT_MODE.lower() == "server":
-                logger.info("Server mode: hãy chạy docker compose up -d qdrant")
-                raise VectorStoreUnavailableError(f"Qdrant server không khả dụng: {e}") from e
-            raise
+            except Exception as e:
+                logger.error(f"Không thể khởi tạo Qdrant: {e}")
+                if config.QDRANT_MODE.lower() == "server":
+                    logger.info("Server mode: hãy chạy docker compose up -d qdrant")
+                    raise VectorStoreUnavailableError(f"Qdrant server không khả dụng: {e}") from e
+                raise
 
     def _meta_collection_name(self) -> str:
         return f"{config.QDRANT_COLLECTION}_meta"
 
     def _ensure_meta_collection(self) -> None:
         """Tạo collection metadata không vector (`employees_meta`) nếu chưa tồn tại."""
-        meta_name = self._meta_collection_name()
-        collections = [c.name for c in self._client.get_collections().collections]
-        if meta_name not in collections:
-            self._client.create_collection(
-                collection_name=meta_name,
-                vectors_config={},
-            )
-            logger.info(f"Đã tạo metadata collection: '{meta_name}'")
+        with self._get_client_lock():
+            meta_name = self._meta_collection_name()
+            collections = [c.name for c in self._client.get_collections().collections]
+            if meta_name not in collections:
+                self._client.create_collection(
+                    collection_name=meta_name,
+                    vectors_config={},
+                )
+                logger.info(f"Đã tạo metadata collection: '{meta_name}'")
 
     def _ensure_collection(self) -> None:
         """
@@ -345,29 +356,30 @@ class VectorStore:
         """
         from qdrant_client.models import VectorParams, Distance
 
-        name = config.QDRANT_COLLECTION
-        collections = [c.name for c in self._client.get_collections().collections]
+        with self._get_client_lock():
+            name = config.QDRANT_COLLECTION
+            collections = [c.name for c in self._client.get_collections().collections]
 
-        if name not in collections:
-            # Tạo collection mới với unnamed vector (size=EMBEDDING_DIM, cosine)
-            self._client.create_collection(
-                collection_name=name,
-                vectors_config=VectorParams(
-                    size=self.VECTOR_DIM,
-                    distance=Distance.COSINE,
-                ),
-            )
-            logger.info(f"Đã tạo collection: '{name}' (size={self.VECTOR_DIM}, cosine)")
+            if name not in collections:
+                # Tạo collection mới với unnamed vector (size=EMBEDDING_DIM, cosine)
+                self._client.create_collection(
+                    collection_name=name,
+                    vectors_config=VectorParams(
+                        size=self.VECTOR_DIM,
+                        distance=Distance.COSINE,
+                    ),
+                )
+                logger.info(f"Đã tạo collection: '{name}' (size={self.VECTOR_DIM}, cosine)")
+                self._ensure_meta_collection()
+                return
+
+            info = self._client.get_collection(name)
+            self._validate_vector_params(info.config.params.vectors)
+            self._validate_model_version()
             self._ensure_meta_collection()
-            return
 
-        info = self._client.get_collection(name)
-        self._validate_vector_params(info.config.params.vectors)
-        self._validate_model_version()
-        self._ensure_meta_collection()
-
-        count = self._client.count(name).count
-        logger.info(f"Collection '{name}' đã tồn tại ({count} vectors) — cấu hình hợp lệ")
+            count = self._client.count(name).count
+            logger.info(f"Collection '{name}' đã tồn tại ({count} vectors) — cấu hình hợp lệ")
 
     def _validate_vector_params(self, vc: Any) -> None:
         """Kiểm tra cấu hình vector của collection có khớp kích thước chiều và Cosine không."""
@@ -398,12 +410,13 @@ class VectorStore:
 
     def _validate_model_version(self) -> None:
         """Kiểm tra vector đã lưu được sinh bởi cùng model với cấu hình hiện tại."""
-        points, _ = self._client.scroll(
-            collection_name=config.QDRANT_COLLECTION,
-            limit=1,
-            with_payload=True,
-            with_vectors=False,
-        )
+        with self._get_client_lock():
+            points, _ = self._client.scroll(
+                collection_name=config.QDRANT_COLLECTION,
+                limit=1,
+                with_payload=True,
+                with_vectors=False,
+            )
         if not points:
             return  # collection rỗng → model nào cũng được
 
@@ -475,16 +488,17 @@ class VectorStore:
             for k, v in extra_payload.items():
                 payload.setdefault(k, v)
 
-        self._client.upsert(
-            collection_name=config.QDRANT_COLLECTION,
-            points=[
-                PointStruct(
-                    id=point_id,
-                    vector=embedding.tolist(),
-                    payload=payload,
-                )
-            ],
-        )
+        with self._get_client_lock():
+            self._client.upsert(
+                collection_name=config.QDRANT_COLLECTION,
+                points=[
+                    PointStruct(
+                        id=point_id,
+                        vector=embedding.tolist(),
+                        payload=payload,
+                    )
+                ],
+            )
 
         logger.debug(
             f"Đã lưu embedding | "
@@ -578,17 +592,18 @@ class VectorStore:
             logger.warning(f"Không tìm thấy vector của nhân viên {employee_id}")
             return 0
 
-        self._client.delete(
-            collection_name=config.QDRANT_COLLECTION,
-            points_selector=Filter(
-                must=[
-                    FieldCondition(
-                        key="employee_id",
-                        match=MatchValue(value=employee_id),
-                    )
-                ]
-            ),
-        )
+        with self._get_client_lock():
+            self._client.delete(
+                collection_name=config.QDRANT_COLLECTION,
+                points_selector=Filter(
+                    must=[
+                        FieldCondition(
+                            key="employee_id",
+                            match=MatchValue(value=employee_id),
+                        )
+                    ]
+                ),
+            )
 
         logger.info(f"Đã xóa {count} vector của nhân viên {employee_id}")
         return count
@@ -600,10 +615,11 @@ class VectorStore:
         if not self._initialized:
             self.initialize()
 
-        self._client.delete(
-            collection_name=config.QDRANT_COLLECTION,
-            points_selector=list(point_ids),
-        )
+        with self._get_client_lock():
+            self._client.delete(
+                collection_name=config.QDRANT_COLLECTION,
+                points_selector=list(point_ids),
+            )
         logger.debug(f"Đã xóa {len(point_ids)} points")
 
     def delete_point(self, point_id: str) -> None:
@@ -611,10 +627,11 @@ class VectorStore:
         if not self._initialized:
             self.initialize()
 
-        self._client.delete(
-            collection_name=config.QDRANT_COLLECTION,
-            points_selector=[point_id],
-        )
+        with self._get_client_lock():
+            self._client.delete(
+                collection_name=config.QDRANT_COLLECTION,
+                points_selector=[point_id],
+            )
         logger.debug(f"Đã xóa point: {point_id}")
 
     # ------------------------------------------------------------------
@@ -665,7 +682,8 @@ class VectorStore:
             if query_filter is not None:
                 kwargs["query_filter"] = query_filter
 
-            result = self._client.query_points(**kwargs)
+            with self._get_client_lock():
+                result = self._client.query_points(**kwargs)
 
             results = []
             for hit in result.points:
@@ -931,12 +949,13 @@ class VectorStore:
         norm_id = normalize_employee_id(employee_id)
         pid = meta_point_id(norm_id)
         try:
-            records = self._client.retrieve(
-                collection_name=self._meta_collection_name(),
-                ids=[pid],
-                with_payload=True,
-                with_vectors=False,
-            )
+            with self._get_client_lock():
+                records = self._client.retrieve(
+                    collection_name=self._meta_collection_name(),
+                    ids=[pid],
+                    with_payload=True,
+                    with_vectors=False,
+                )
             if not records:
                 return None
             return dict(records[0].payload or {})
@@ -951,19 +970,20 @@ class VectorStore:
         out: List[Dict[str, Any]] = []
         offset = None
         try:
-            while True:
-                points, offset = self._client.scroll(
-                    collection_name=meta_name,
-                    with_payload=True,
-                    with_vectors=False,
-                    limit=self.SCROLL_PAGE,
-                    offset=offset,
-                )
-                for p in points:
-                    if p.payload:
-                        out.append(dict(p.payload))
-                if offset is None:
-                    return out
+            with self._get_client_lock():
+                while True:
+                    points, offset = self._client.scroll(
+                        collection_name=meta_name,
+                        with_payload=True,
+                        with_vectors=False,
+                        limit=self.SCROLL_PAGE,
+                        offset=offset,
+                    )
+                    for p in points:
+                        if p.payload:
+                            out.append(dict(p.payload))
+                    if offset is None:
+                        return out
         except Exception as exc:
             raise VectorStoreMetadataError(f"Lỗi đọc toàn bộ metadata: {exc}") from exc
 
@@ -978,20 +998,22 @@ class VectorStore:
         data = dict(payload)
         data["employee_id"] = norm_id
         data["updated_at"] = datetime.now(timezone.utc).isoformat()
-        self._client.upsert(
-            collection_name=self._meta_collection_name(),
-            points=[PointStruct(id=pid, vector={}, payload=data)],
-        )
+        with self._get_client_lock():
+            self._client.upsert(
+                collection_name=self._meta_collection_name(),
+                points=[PointStruct(id=pid, vector={}, payload=data)],
+            )
 
     def delete_employee_meta(self, employee_id: str) -> None:
         """Xóa điểm metadata của nhân viên khỏi `employees_meta`."""
         if not self._initialized:
             self.initialize()
         pid = meta_point_id(employee_id)
-        self._client.delete(
-            collection_name=self._meta_collection_name(),
-            points_selector=[pid],
-        )
+        with self._get_client_lock():
+            self._client.delete(
+                collection_name=self._meta_collection_name(),
+                points_selector=[pid],
+            )
 
     def get_all_employee_points_raw(self, employee_id: str) -> List[Dict[str, Any]]:
         """Đọc toàn bộ point (mọi thế hệ) của một nhân viên (dùng cho GC/xóa/migration)."""
@@ -1034,12 +1056,13 @@ class VectorStore:
         if len(expected_set) != len(expected_point_ids) or not expected_set:
             raise ValueError("Danh sách expected_point_ids rỗng hoặc chứa ID trùng lặp.")
 
-        records = self._client.retrieve(
-            collection_name=config.QDRANT_COLLECTION,
-            ids=list(expected_point_ids),
-            with_payload=True,
-            with_vectors=True,
-        )
+        with self._get_client_lock():
+            records = self._client.retrieve(
+                collection_name=config.QDRANT_COLLECTION,
+                ids=list(expected_point_ids),
+                with_payload=True,
+                with_vectors=True,
+            )
         if len(records) != len(expected_set):
             found_ids = {str(r.id) for r in records}
             missing = sorted(expected_set - found_ids)
@@ -1234,15 +1257,16 @@ class VectorStore:
 
         from qdrant_client.models import Filter, FieldCondition, MatchValue
 
-        raw_scroll = self._client.scroll(
-            collection_name=config.QDRANT_COLLECTION,
-            scroll_filter=Filter(
-                must=[FieldCondition(key="employee_id", match=MatchValue(value=norm_id))]
-            ),
-            with_payload=True,
-            with_vectors=True,
-            limit=self.SCROLL_PAGE,
-        )[0]
+        with self._get_client_lock():
+            raw_scroll = self._client.scroll(
+                collection_name=config.QDRANT_COLLECTION,
+                scroll_filter=Filter(
+                    must=[FieldCondition(key="employee_id", match=MatchValue(value=norm_id))]
+                ),
+                with_payload=True,
+                with_vectors=True,
+                limit=self.SCROLL_PAGE,
+            )[0]
         legacy_recs = [r for r in raw_scroll if (r.payload or {}).get("generation_id") is None]
         if not legacy_recs:
             return False
@@ -1342,41 +1366,43 @@ class VectorStore:
         from qdrant_client.models import Filter, FieldCondition, MatchValue
 
         norm_id = normalize_employee_id(employee_id)
-        points, _ = self._client.scroll(
-            collection_name=config.QDRANT_COLLECTION,
-            scroll_filter=Filter(
-                must=[FieldCondition(key="employee_id", match=MatchValue(value=norm_id))]
-            ),
-            limit=1,
-            with_payload=False,
-            with_vectors=False,
-        )
-        if points:
-            return True
+        with self._get_client_lock():
+            points, _ = self._client.scroll(
+                collection_name=config.QDRANT_COLLECTION,
+                scroll_filter=Filter(
+                    must=[FieldCondition(key="employee_id", match=MatchValue(value=norm_id))]
+                ),
+                limit=1,
+                with_payload=False,
+                with_vectors=False,
+            )
+            if points:
+                return True
 
-        if include_unnormalized:
-            for p in self._scroll_all():
-                raw_eid = (p.payload or {}).get("employee_id")
-                if raw_eid and normalize_employee_id(str(raw_eid)) == norm_id:
-                    return True
+            if include_unnormalized:
+                for p in self._scroll_all():
+                    raw_eid = (p.payload or {}).get("employee_id")
+                    if raw_eid and normalize_employee_id(str(raw_eid)) == norm_id:
+                        return True
         return False
 
     def _scroll_all(self, scroll_filter: Any = None) -> List[Any]:
         """Duyệt toàn bộ point bằng phân trang (next_page_offset)."""
         out: List[Any] = []
         offset = None
-        while True:
-            points, offset = self._client.scroll(
-                collection_name=config.QDRANT_COLLECTION,
-                scroll_filter=scroll_filter,
-                with_payload=True,
-                with_vectors=False,
-                limit=self.SCROLL_PAGE,
-                offset=offset,
-            )
-            out.extend(points)
-            if offset is None:
-                return out
+        with self._get_client_lock():
+            while True:
+                points, offset = self._client.scroll(
+                    collection_name=config.QDRANT_COLLECTION,
+                    scroll_filter=scroll_filter,
+                    with_payload=True,
+                    with_vectors=False,
+                    limit=self.SCROLL_PAGE,
+                    offset=offset,
+                )
+                out.extend(points)
+                if offset is None:
+                    return out
 
     def get_all_employees(self) -> List[Dict[str, str]]:
         """
@@ -1438,13 +1464,15 @@ class VectorStore:
         """Tổng số vector trong collection."""
         if not self._initialized:
             self.initialize()
-        return self._client.count(config.QDRANT_COLLECTION).count
+        with self._get_client_lock():
+            return self._client.count(config.QDRANT_COLLECTION).count
 
     def collection_info(self) -> Dict[str, Any]:
         """Thông tin collection."""
         if not self._initialized:
             self.initialize()
-        info = self._client.get_collection(config.QDRANT_COLLECTION)
+        with self._get_client_lock():
+            info = self._client.get_collection(config.QDRANT_COLLECTION)
         return {
             "name": config.QDRANT_COLLECTION,
             "vector_count": info.vectors_count,
@@ -1454,14 +1482,15 @@ class VectorStore:
 
     def close(self) -> None:
         """Đóng kết nối Qdrant client an toàn (đặc biệt quan trọng ở local mode để nhả lock)."""
-        if self._client is not None:
-            try:
-                self._client.close()
-            except Exception as e:
-                logger.warning(f"Lỗi khi đóng Qdrant client: {e}")
-            finally:
-                self._client = None
-        self._initialized = False
+        with self._get_client_lock():
+            if self._client is not None:
+                try:
+                    self._client.close()
+                except Exception as e:
+                    logger.warning(f"Lỗi khi đóng Qdrant client: {e}")
+                finally:
+                    self._client = None
+            self._initialized = False
 
     def __repr__(self) -> str:
         status = "connected" if self._initialized else "not connected"
