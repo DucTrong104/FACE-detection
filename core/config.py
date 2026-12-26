@@ -198,6 +198,23 @@ class Config:
     # Ngưỡng cosine similarity tối đa giữa các mẫu đăng ký của cùng 1 người để buộc đổi góc mặt.
     ENROLL_MAX_SAMPLE_SIMILARITY: float = float(os.getenv("ENROLL_MAX_SAMPLE_SIMILARITY", 0.92))
 
+    # Độ nét tối thiểu của mẫu đăng ký (0 = tắt); chỉ nhằm loại ảnh mờ nặng.
+    ENROLL_MIN_SHARPNESS: float = float(os.getenv("ENROLL_MIN_SHARPNESS", 12.0))
+    # Các ảnh đăng ký chung một mã phải giống nhau ít nhất mức này, nếu không là ảnh của nhiều người.
+    ENROLL_MIN_SAMPLE_CONSISTENCY: float = float(os.getenv("ENROLL_MIN_SAMPLE_CONSISTENCY", 0.3))
+
+    # --- Chấm công ---
+    # Phiên mở lâu hơn mức này được coi là quên check-out (không phải ca qua đêm).
+    MAX_SHIFT_HOURS: float  = float(os.getenv("MAX_SHIFT_HOURS", 12))
+
+    # --- Chống giả mạo ---
+    # Số lần quay đầu ngẫu nhiên liên tiếp phải làm đúng.
+    LIVENESS_STEPS: int     = max(1, int(os.getenv("LIVENESS_STEPS", 2)))
+    ANTISPOOF_ENABLED: bool = os.getenv("ANTISPOOF_ENABLED", "true").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
+    ANTISPOOF_THRESHOLD: float = float(os.getenv("ANTISPOOF_THRESHOLD", 0.5))
+
     # Provider được tự động resolve — GPU nếu có, fallback CPU
     PROVIDERS: list         = _resolve_providers()
     CTX_ID: int             = _ctx_id_from_providers(PROVIDERS)
@@ -219,7 +236,9 @@ class Config:
     FRAME_HEIGHT: int       = int(os.getenv("FRAME_HEIGHT", 720))
 
     # --- Detection ---
-    DET_SIZE: int           = int(os.getenv("DET_SIZE", 640))
+    # 320 nhanh hơn 640 khoảng 3-4 lần trên CPU và vẫn bắt tốt khuôn mặt >= 60px của kiosk.
+    # Tăng lên 480/640 nếu cần nhận diện người đứng xa.
+    DET_SIZE: int           = int(os.getenv("DET_SIZE", 320))
     DET_THRESH: float       = float(os.getenv("DET_THRESH", 0.5))
 
 

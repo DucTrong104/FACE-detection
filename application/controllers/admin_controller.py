@@ -195,6 +195,9 @@ class AdminController:
     def list_employees(self) -> ServiceResult[List[EmployeeSummary]]:
         return self.employees.list_employees()
 
+    def find_duplicate_faces(self) -> ServiceResult[List[Dict[str, Any]]]:
+        return self.employees.find_duplicate_faces()
+
     def get_employee_detail(self, employee_id: str) -> ServiceResult[Dict[str, Any]]:
         return self.employees.get_employee_detail(employee_id=employee_id)
 

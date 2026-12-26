@@ -56,6 +56,13 @@ class EmployeeService:
         except Exception as exc:
             return ServiceResult.failure("QDRANT_UNAVAILABLE", f"Không thể đọc danh sách nhân viên: {exc}")
 
+    def find_duplicate_faces(self) -> ServiceResult[List[Dict[str, Any]]]:
+        """Tìm các cặp mã nhân viên có vẻ là cùng một khuôn mặt (nguyên nhân gây 'Chưa rõ danh tính')."""
+        try:
+            return ServiceResult.success(self._res.pipeline.store.find_duplicate_employees())
+        except Exception as exc:
+            return ServiceResult.failure("QDRANT_UNAVAILABLE", f"Không thể quét trùng khuôn mặt: {exc}")
+
     def get_employee_detail(self, employee_id: str) -> ServiceResult[Dict[str, Any]]:
         ok_id, msg_id = validate_employee_id(employee_id)
         if not ok_id:
@@ -88,34 +95,35 @@ class EmployeeService:
         replace_existing: bool = False,
     ) -> ServiceResult[Dict[str, Any]]:
         try:
-            with self._res.qdrant_lock:
-                pipeline = self._res.pipeline
-                if hasattr(pipeline, "register_employee_structured"):
-                    outcome: RegistrationOutcome = pipeline.register_employee_structured(
-                        employee_id=employee_id,
-                        full_name=full_name,
-                        images=images,
-                        min_samples=min_samples,
-                        embeddings=embeddings,
-                        allow_existing=allow_existing,
-                        replace_existing=replace_existing,
-                    )
-                else:
-                    ok, msg = pipeline.register_employee(
-                        employee_id=employee_id,
-                        full_name=full_name,
-                        images=images,
-                        min_samples=min_samples,
-                        embeddings=embeddings,
-                        allow_existing=allow_existing,
-                        replace_existing=replace_existing,
-                    )
-                    outcome = RegistrationOutcome(
-                        status=RegistrationStatus.ACTIVATED if ok else RegistrationStatus.FAILED_NOT_ACTIVATED,
-                        ok=ok,
-                        message=msg,
-                        employee_id=normalize_employee_id(employee_id),
-                    )
+            # Pipeline tự khóa phần ghi (acquire_registration_lock); không giữ qdrant_lock
+            # suốt lúc trích xuất ảnh để Dashboard và Kiosk vẫn phản hồi.
+            pipeline = self._res.pipeline
+            if hasattr(pipeline, "register_employee_structured"):
+                outcome: RegistrationOutcome = pipeline.register_employee_structured(
+                    employee_id=employee_id,
+                    full_name=full_name,
+                    images=images,
+                    min_samples=min_samples,
+                    embeddings=embeddings,
+                    allow_existing=allow_existing,
+                    replace_existing=replace_existing,
+                )
+            else:
+                ok, msg = pipeline.register_employee(
+                    employee_id=employee_id,
+                    full_name=full_name,
+                    images=images,
+                    min_samples=min_samples,
+                    embeddings=embeddings,
+                    allow_existing=allow_existing,
+                    replace_existing=replace_existing,
+                )
+                outcome = RegistrationOutcome(
+                    status=RegistrationStatus.ACTIVATED if ok else RegistrationStatus.FAILED_NOT_ACTIVATED,
+                    ok=ok,
+                    message=msg,
+                    employee_id=normalize_employee_id(employee_id),
+                )
             payload = {
                 "employee_id": outcome.employee_id or normalize_employee_id(employee_id),
                 "full_name": full_name.strip(),

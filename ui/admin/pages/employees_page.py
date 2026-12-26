@@ -253,7 +253,13 @@ class EmployeesPage(QWidget):
         self.btn_delete = QPushButton("Xóa NV")
         self.btn_delete.clicked.connect(self._delete_selected)
 
-        for b in (self.btn_refresh, self.btn_add, self.btn_replace, self.btn_detail, self.btn_delete):
+        self.btn_scan = QPushButton("Quét trùng mặt")
+        self.btn_scan.setToolTip("Tìm các mã nhân viên khác nhau nhưng cùng một khuôn mặt")
+        self.btn_scan.clicked.connect(self._scan_duplicates)
+
+        for b in (
+            self.btn_refresh, self.btn_add, self.btn_replace, self.btn_detail, self.btn_scan, self.btn_delete,
+        ):
             bar_layout.addWidget(b)
         layout.addWidget(bar)
 
@@ -337,6 +343,30 @@ class EmployeesPage(QWidget):
             show_error(self, "Lỗi truy vấn", res.message or "Không lấy được chi tiết nhân viên.")
             return
         EmployeeDetailDialog(res.data, parent=self).exec()
+
+    def _scan_duplicates(self) -> None:
+        if not self.controller.is_initialized:
+            show_warning(self, "Chưa sẵn sàng", "Hệ thống backend chưa được khởi tạo.")
+            return
+        res = self.controller.find_duplicate_faces()
+        if not res.ok:
+            show_error(self, "Quét thất bại", res.message)
+            return
+        if not res.data:
+            show_info(self, "Không có trùng lặp", "Mỗi mã nhân viên là một khuôn mặt khác nhau.")
+            return
+        lines = [
+            f"• {d['full_name_1']} ({d['employee_id_1']})  ↔  {d['full_name_2']} ({d['employee_id_2']})"
+            f"  —  giống {d['similarity'] * 100:.0f}%"
+            for d in res.data[:20]
+        ]
+        show_warning(
+            self,
+            "Phát hiện khuôn mặt trùng",
+            "Các cặp mã sau có vẻ là cùng một người, nên khi chấm công sẽ báo 'Chưa rõ danh tính':\n\n"
+            + "\n".join(lines)
+            + "\n\nHãy xóa mã đăng ký thừa.",
+        )
 
     def _delete_selected(self) -> None:
         emp = self._selected_employee()

@@ -1,13 +1,17 @@
 """Unified PySide6 MainWindow hosting Admin and Kiosk views over one ResourceContainer."""
 
+from typing import Optional
+
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QMainWindow, QStackedWidget
+from PySide6.QtWidgets import QDialog, QMainWindow, QStackedWidget
 
 from application.controllers.admin_controller import AdminController
 from application.controllers.kiosk_controller import KioskController
 from application.resources.resource_container import ResourceContainer
+from application.services.auth_service import AdminAuthService
 from ui.admin.main_window import AdminWindow
+from ui.components.auth_dialog import AdminAuthDialog
 from ui.kiosk.kiosk_window import KioskWindow
 
 
@@ -21,8 +25,10 @@ class MainWindow(QMainWindow):
         resources: ResourceContainer,
         initial_mode: str = "admin",
         parent=None,
+        auth: Optional[AdminAuthService] = None,
     ):
         super().__init__(parent)
+        self.auth = auth
         self.resources = resources
         self._shut_down = False
         self._backend_startup_in_flight = False
@@ -43,9 +49,10 @@ class MainWindow(QMainWindow):
 
         self._backend_ready.connect(self._on_backend_ready)
         self.admin_window.switch_to_kiosk.connect(lambda: self.show_mode("kiosk"))
-        self.kiosk_window.switch_to_admin.connect(lambda: self.show_mode("admin"))
+        self.kiosk_window.switch_to_admin.connect(self.request_admin)
 
-        self.show_mode(initial_mode)
+        # Có mật khẩu quản trị thì luôn mở ở Kiosk; vào Admin phải đăng nhập.
+        self.show_mode("kiosk" if auth is not None else initial_mode)
 
     def start_backend_async(self) -> None:
         """Khởi tạo backend dùng chung trên luồng nền sau khi UI đã hiển thị."""
@@ -81,6 +88,8 @@ class MainWindow(QMainWindow):
         if getattr(res, "ok", False) or self.admin_controller.is_initialized:
             self.admin_window.refresh_current_page()
             self.kiosk_controller.refresh_backend_status()
+            if self.current_mode == "kiosk":
+                self.kiosk_window.start_when_visible()
         else:
             msg = getattr(res, "message", None) or "Không thể khởi tạo backend."
             dash = self.admin_window.pages.get("dashboard")
@@ -88,6 +97,17 @@ class MainWindow(QMainWindow):
                 dash.card_system.set_value("Lỗi", "Khởi tạo thất bại")
                 dash.lbl_health_msg.setText(msg)
             self.kiosk_controller.refresh_backend_status(error_detail=msg)
+
+    def request_admin(self) -> bool:
+        """Chuyển sang Admin; hỏi mật khẩu mỗi lần khi có AdminAuthService."""
+        if self.auth is not None:
+            dialog = AdminAuthDialog(self.auth, parent=self)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                self.kiosk_window.start_when_visible()
+                return False
+        shown = self.show_mode("admin")
+        self.admin_window.refresh_current_page()
+        return shown
 
     def show_mode(self, mode: str) -> bool:
         target = (mode or "").strip().lower()

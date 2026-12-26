@@ -331,8 +331,13 @@ class KioskWindow(QWidget):
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
         super().showEvent(event)
+        self.start_when_visible()
+
+    def start_when_visible(self) -> None:
+        """Tự mở camera khi màn hình Kiosk đang hiện và backend đã sẵn sàng."""
         if (
             self._auto_start_on_show
+            and self.isVisible()
             and not self._shut_down
             and self.controller.is_backend_ready()
             and not self.controller.is_running

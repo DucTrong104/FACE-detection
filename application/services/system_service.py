@@ -6,6 +6,7 @@ from typing import Optional
 from application.resources.resource_container import ResourceContainer
 from application.services.models import ServiceResult, SystemHealth
 from core.backup import backup_sqlite
+from core.config import config
 from core.resource_monitor import get_process_memory_mb
 
 
@@ -72,10 +73,9 @@ class SystemService:
         if not self._res.is_initialized:
             return ServiceResult.failure("NOT_INITIALIZED", "Hệ thống chưa khởi tạo.")
         try:
-            dest = (
-                backup_sqlite(source_db=Path(self._res.db.db_path), backup_dir=backup_dir)
-                if backup_dir is not None
-                else backup_sqlite(source_db=Path(self._res.db.db_path))
+            dest = backup_sqlite(
+                source_db=Path(self._res.db.db_path),
+                backup_dir=Path(backup_dir or config.BACKUPS_DIR),
             )
             return ServiceResult.success(dest, message=f"Đã sao lưu SQLite tới {dest}")
         except Exception as exc:

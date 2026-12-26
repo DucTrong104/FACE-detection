@@ -61,3 +61,15 @@ python -m ui.app
 ```
 
 Lần đầu chạy nhận diện hoặc đăng ký, InsightFace sẽ tự tải gói model `buffalo_l` vào thư mục `models/`.
+
+## Model chống giả mạo và mật khẩu quản trị (v2.1.0)
+
+```powershell
+python scripts/download_antispoof.py
+python start.py --check-duplicates
+python -m ui.app
+```
+
+- Lần mở đầu tiên, ứng dụng yêu cầu đặt mật khẩu quản trị, sau đó luôn mở ở màn hình Kiosk.
+- Quên mật khẩu: xóa `data/config/admin_auth.json` rồi mở lại ứng dụng.
+- Nếu người thật bị báo "Nghi ngờ ảnh/màn hình": tăng ánh sáng, hoặc giảm `ANTISPOOF_THRESHOLD` trong `.env`.

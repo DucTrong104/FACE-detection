@@ -258,6 +258,12 @@ class VectorStore:
     VECTOR_DIM = config.EMBEDDING_DIM
     DISTANCE = "Cosine"       # metric tìm kiếm
     SCROLL_PAGE = 256
+    # Snapshot metadata được dùng lại giữa các khuôn mặt. Mọi thao tác ghi qua lớp này xóa cache ngay;
+    # TTL chỉ để thấy thay đổi từ tiến trình khác khi dùng Qdrant server.
+    SNAPSHOT_TTL_SEC = 2.0
+    # Lấy dư ứng viên rồi lọc thế hệ đang hoạt động trong Python (nhanh hơn nhiều so với
+    # bộ lọc MatchAny hàng trăm phần tử của Qdrant Local).
+    MATCH_CANDIDATES = 50
 
     def __init__(self):
         self._client = None
@@ -332,6 +338,24 @@ class VectorStore:
                     logger.info("Server mode: hãy chạy docker compose up -d qdrant")
                     raise VectorStoreUnavailableError(f"Qdrant server không khả dụng: {e}") from e
                 raise
+
+    def _invalidate_snapshot(self) -> None:
+        self._snapshot_epoch = getattr(self, "_snapshot_epoch", 0) + 1
+        self._snapshot_cache = None
+
+    def _get_recognition_snapshot(self, fresh: bool = False):
+        """Snapshot nhận diện có cache; `fresh=True` buộc đọc lại từ Qdrant."""
+        cached = getattr(self, "_snapshot_cache", None)
+        if not fresh and cached is not None and time.monotonic() - cached[0] < self.SNAPSHOT_TTL_SEC:
+            return cached[1]
+        epoch = getattr(self, "_snapshot_epoch", 0)
+        started = time.monotonic()
+        snapshot = self._build_recognition_snapshot()
+        with self._get_client_lock():
+            # Có thao tác ghi xen giữa lúc đang đọc → không lưu snapshot có thể đã cũ
+            if epoch == getattr(self, "_snapshot_epoch", 0):
+                self._snapshot_cache = (started, snapshot)
+        return snapshot
 
     def _meta_collection_name(self) -> str:
         return f"{config.QDRANT_COLLECTION}_meta"
@@ -499,6 +523,7 @@ class VectorStore:
                     )
                 ],
             )
+            self._invalidate_snapshot()
 
         logger.debug(
             f"Đã lưu embedding | "
@@ -604,6 +629,7 @@ class VectorStore:
                     ]
                 ),
             )
+            self._invalidate_snapshot()
 
         logger.info(f"Đã xóa {count} vector của nhân viên {employee_id}")
         return count
@@ -620,6 +646,7 @@ class VectorStore:
                 collection_name=config.QDRANT_COLLECTION,
                 points_selector=list(point_ids),
             )
+            self._invalidate_snapshot()
         logger.debug(f"Đã xóa {len(point_ids)} points")
 
     def delete_point(self, point_id: str) -> None:
@@ -632,6 +659,7 @@ class VectorStore:
                 collection_name=config.QDRANT_COLLECTION,
                 points_selector=[point_id],
             )
+            self._invalidate_snapshot()
         logger.debug(f"Đã xóa point: {point_id}")
 
     # ------------------------------------------------------------------
@@ -819,16 +847,10 @@ class VectorStore:
         threshold = config.SIMILARITY_THRESHOLD
 
         for attempt in range(2):
-            meta_by_emp, active_gens, legacy_ids = self._build_recognition_snapshot()
-            q_filter = self._build_active_query_filter(active_gens, legacy_ids)
-
-            raw = self.search(
-                query_embedding,
-                top_k=config.TOP_K,
-                score_threshold=0.0,
-                query_filter=q_filter,
-            )
-            results = [r for r in raw if r.similarity >= threshold]
+            # Lần thử lại luôn đọc snapshot mới, phòng khi cache vừa bị tiến trình khác làm cũ
+            snapshot = self._get_recognition_snapshot(fresh=attempt > 0)
+            meta_by_emp = snapshot[0]
+            results = self._search_active(query_embedding, snapshot, threshold)
 
             if not results:
                 return None, "unknown"
@@ -890,6 +912,93 @@ class VectorStore:
             return best, "recognized"
 
         raise GenerationInconsistencyError("Không thể xác lập snapshot nhận diện nhất quán sau retry.")
+
+    def _search_active(
+        self,
+        query_embedding: np.ndarray,
+        snapshot: Tuple[Dict[str, Dict[str, Any]], List[str], List[str]],
+        threshold: float,
+    ) -> List[SearchResult]:
+        """Các mẫu đang hoạt động có similarity >= threshold, giảm dần."""
+        _, active_gens, legacy_ids = snapshot
+        limit = max(self.MATCH_CANDIDATES, config.TOP_K)
+        raw = self.search(query_embedding, top_k=limit, score_threshold=threshold)
+
+        gens, legacy = set(active_gens), set(legacy_ids)
+        active = []
+        for r in raw:
+            gen = r.payload.get("generation_id")
+            if gen in gens if gen is not None else normalize_employee_id(r.employee_id) in legacy:
+                active.append(r)
+
+        distinct = {normalize_employee_id(r.employee_id) for r in active}
+        if len(raw) < limit or len(distinct) >= 2:
+            return active  # đã thấy hết ứng viên, hoặc đủ người thứ hai để xét mơ hồ
+
+        # Hiếm gặp: quá nhiều mẫu đứng đầu là của một người hoặc của thế hệ đã nghỉ → truy vấn có lọc
+        return self.search(
+            query_embedding,
+            top_k=limit,
+            score_threshold=threshold,
+            query_filter=self._build_active_query_filter(active_gens, legacy_ids),
+        )
+
+    def find_duplicate_employees(self, threshold: Optional[float] = None) -> List[Dict[str, Any]]:
+        """
+        Quét toàn bộ nhân viên đang hoạt động, trả về các cặp mã khác nhau có khuôn mặt giống nhau
+        (similarity cao nhất giữa hai người >= threshold), giảm dần theo độ giống.
+        """
+        if not self._initialized:
+            self.initialize()
+        thr = config.SIMILARITY_THRESHOLD if threshold is None else float(threshold)
+        _, active_gens, legacy_ids = self._get_recognition_snapshot(fresh=True)
+        gens, legacy = set(active_gens), set(legacy_ids)
+
+        vectors: List[np.ndarray] = []
+        owners: List[str] = []
+        names: Dict[str, str] = {}
+        offset = None
+        while True:
+            with self._get_client_lock():
+                points, offset = self._client.scroll(
+                    collection_name=config.QDRANT_COLLECTION,
+                    with_payload=True,
+                    with_vectors=True,
+                    limit=self.SCROLL_PAGE,
+                    offset=offset,
+                )
+            for p in points:
+                payload = p.payload or {}
+                eid = normalize_employee_id(str(payload.get("employee_id", "")))
+                gen = payload.get("generation_id")
+                if eid and (gen in gens if gen is not None else eid in legacy):
+                    vectors.append(np.asarray(p.vector, dtype=np.float32))
+                    owners.append(eid)
+                    names[eid] = str(payload.get("full_name", ""))
+            if offset is None:
+                break
+        if not vectors:
+            return []
+
+        mat = np.stack(vectors)
+        owner_arr = np.array(owners)
+        best: Dict[Tuple[str, str], float] = {}
+        for eid in sorted(names):
+            mine = owner_arr == eid
+            sims = (mat[mine] @ mat.T).max(axis=0)
+            for j in np.flatnonzero((sims >= thr) & ~mine):
+                key = (eid, owners[j]) if eid < owners[j] else (owners[j], eid)
+                best[key] = max(best.get(key, -1.0), float(sims[j]))
+        return [
+            {
+                "employee_id_1": a,
+                "full_name_1": names[a],
+                "employee_id_2": b,
+                "full_name_2": names[b],
+                "similarity": sim,
+            }
+            for (a, b), sim in sorted(best.items(), key=lambda kv: -kv[1])
+        ]
 
     def find_duplicate_identity(
         self,
@@ -1003,6 +1112,7 @@ class VectorStore:
                 collection_name=self._meta_collection_name(),
                 points=[PointStruct(id=pid, vector={}, payload=data)],
             )
+            self._invalidate_snapshot()
 
     def delete_employee_meta(self, employee_id: str) -> None:
         """Xóa điểm metadata của nhân viên khỏi `employees_meta`."""
@@ -1014,6 +1124,7 @@ class VectorStore:
                 collection_name=self._meta_collection_name(),
                 points_selector=[pid],
             )
+            self._invalidate_snapshot()
 
     def get_all_employee_points_raw(self, employee_id: str) -> List[Dict[str, Any]]:
         """Đọc toàn bộ point (mọi thế hệ) của một nhân viên (dùng cho GC/xóa/migration)."""
@@ -1491,6 +1602,7 @@ class VectorStore:
                 finally:
                     self._client = None
             self._initialized = False
+            self._invalidate_snapshot()
 
     def __repr__(self) -> str:
         status = "connected" if self._initialized else "not connected"

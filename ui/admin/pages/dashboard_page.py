@@ -51,7 +51,7 @@ class DashboardPage(QWidget):
         cards = QHBoxLayout()
         cards.setSpacing(12)
         self.card_total_emp = StatCard("Tổng nhân viên", "—", "Dữ liệu từ Qdrant")
-        self.card_checked_in = StatCard("Check-in hôm nay", "—", f"Ngày {self.controller.today_vn()}")
+        self.card_checked_in = StatCard("Nhân viên đã vào", "—", f"Ngày {self.controller.today_vn()}")
         self.card_open_sessions = StatCard("Phiên đang mở", "—", "Chưa Check-out")
         self.card_system = StatCard("Trạng thái hệ thống", "Chờ", "Qdrant / SQLite / Model")
         for c in (
@@ -106,7 +106,10 @@ class DashboardPage(QWidget):
             total_emp = s.get("total_employees")
             emp_text = str(total_emp) if total_emp is not None else "N/A"
             self.card_total_emp.set_value(emp_text, "Nhân viên trong Qdrant")
-            self.card_checked_in.set_value(str(s.get("checked_in", 0)), f"Ngày {s.get('date', day)}")
+            self.card_checked_in.set_value(
+                str(s.get("employees_present", s.get("checked_in", 0))),
+                f"{s.get('checked_in', 0)} phiên · Ngày {s.get('date', day)}",
+            )
             self.card_open_sessions.set_value(str(s.get("not_checked_out", 0)), f"Đã ra: {s.get('checked_out', 0)}")
         else:
             self.card_checked_in.set_value("—", "Lỗi truy vấn")

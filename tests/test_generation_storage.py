@@ -258,6 +258,7 @@ class TestGenerationBasedStorage(unittest.TestCase):
             # Ensure get_all_employee_meta raises VectorStoreMetadataError via _client.scroll failure
             with patch.object(self.store._client, "scroll", side_effect=RuntimeError("meta scroll fail")):
                 pass
+        self.store._invalidate_snapshot()  # hết hạn cache → bắt buộc đọc lại metadata
         with patch.object(self.store, "get_all_employee_meta", side_effect=self._meta_err()):
             res = self.pipeline.process_frame(np.zeros((120, 120, 3), dtype=np.uint8))
         self.assertEqual(res.results[0].status, RecognitionStatus.METADATA_UNAVAILABLE)

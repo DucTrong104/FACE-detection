@@ -102,7 +102,13 @@ def format_liveness_instruction(liveness: LivenessSnapshot, require_liveness: bo
     if liveness.phase == LivenessPhase.PASSED:
         return ("Xác thực người thật thành công", "success")
     if liveness.phase == LivenessPhase.TIMED_OUT:
-        return ("Hết thời gian xác thực! Vui lòng thực hiện lại", "danger")
+        return ("Quay sai hướng hoặc hết giờ. Vui lòng làm lại", "danger")
+    if liveness.phase == LivenessPhase.RETURN_CENTER:
+        return ("Hãy nhìn thẳng vào camera", "info")
+    if liveness.phase == LivenessPhase.SPOOF_SUSPECTED:
+        return ("Nghi ngờ ảnh/màn hình. Hãy nhìn thẳng, nơi đủ sáng", "danger")
+    if liveness.phase == LivenessPhase.LOCKED:
+        return (f"Sai hướng nhiều lần. Thử lại sau {max(1, int(round(liveness.remaining_sec)))}s", "danger")
     if liveness.phase == LivenessPhase.CHALLENGE_ACTIVE:
         challenge_texts = {
             LivenessChallengeKind.TURN_LEFT: "Vui lòng quay đầu sang TRÁI",
@@ -111,7 +117,8 @@ def format_liveness_instruction(liveness: LivenessSnapshot, require_liveness: bo
         }
         base = challenge_texts.get(liveness.challenge, "Vui lòng thực hiện chuyển động khuôn mặt")
         sec = max(0, int(round(liveness.remaining_sec)))
-        return (f"{base} ({sec}s)", "warning")
+        prefix = f"Bước {liveness.step}/{liveness.total_steps}: " if liveness.total_steps > 1 else ""
+        return (f"{prefix}{base} ({sec}s)", "warning")
     return ("Đứng vào vùng ưu tiên để bắt đầu xác thực", "neutral")
 
 

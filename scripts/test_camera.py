@@ -45,6 +45,7 @@ from core.pipeline import FaceRecognitionPipeline, RecognitionStatus, FrameResul
 from core.vector_store import VectorStoreUnavailableError
 from core.config import config
 from core.attendance_db import AttendanceDB
+from core.face_detector import FaceDetector
 from core.font_utils import put_text_vi, put_text_box_vi, measure_text
 from core.liveness import LivenessChallenge
 from core.attendance_session import (
@@ -479,6 +480,7 @@ def process_recognition_step(
         selected_face.detected_face.bbox,
         frame_h,
         now=now,
+        real_score=getattr(selected_face, "real_score", None),
     )
     liv_ms = (time.perf_counter() - t_liv) * 1000
     liveness_passed = prev_liveness_passed
@@ -595,7 +597,12 @@ def run_camera(pipeline: FaceRecognitionPipeline, attendance_mode: str = "auto")
 
     selector = PriorityZoneSelector(grace_frames=5)
     session = IntentAttendanceSession(require_liveness=True)
-    liveness = LivenessChallenge(timeout_sec=8.0, mirrored_input=False)
+    liveness = LivenessChallenge(
+        timeout_sec=8.0,
+        mirrored_input=False,
+        required_steps=config.LIVENESS_STEPS,
+        real_score_threshold=config.ANTISPOOF_THRESHOLD,
+    )
     notification = AttendanceNotification(duration_sec=5.0)
     last_processed_seq = 0
     selected_face = None
@@ -870,7 +877,7 @@ def run_image(pipeline: FaceRecognitionPipeline, image_path: str) -> None:
     """Nhận diện từ file ảnh tĩnh, hiển thị kết quả."""
     import cv2
 
-    frame = cv2.imread(image_path)
+    frame = FaceDetector.preprocess_image(image_path)
     if frame is None:
         logger.error(f"Không đọc được ảnh: {image_path}")
         sys.exit(1)
@@ -954,7 +961,7 @@ def run_benchmark(
     from tqdm import tqdm
 
     for img_path in tqdm(sorted(image_files), desc="Benchmark"):
-        frame = cv2.imread(str(img_path))
+        frame = FaceDetector.preprocess_image(str(img_path))
         if frame is None:
             continue
 

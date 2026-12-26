@@ -115,6 +115,11 @@ class ResourceContainer:
                 except Exception:
                     pass
                 raise RuntimeError(f"Không mở được camera: {src}")
+            if isinstance(src, int):
+                # Webcam mặc định mở 640x480; áp dụng độ phân giải đã cấu hình và giảm trễ buffer.
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             self._camera = cap
             self._camera_owner = owner
             return cap

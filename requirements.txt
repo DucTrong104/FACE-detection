@@ -4,7 +4,7 @@
 # Face Detection & Recognition
 # ==============================
 insightface>=0.7.3          # SCRFD + ArcFace (buffalo_l / buffalo_s)
-# [NOTE] Mặc định chạy CPU/DirectML. Nếu dùng GPU NVIDIA (CUDA), gỡ onnxruntime trước rồi cài onnxruntime-gpu (không cài cả hai cùng lúc).
+# [NOTE] Gói này chỉ chạy CPU. Muốn dùng GPU qua DirectML: xem requirements-directml.txt. Nếu dùng GPU NVIDIA (CUDA), gỡ onnxruntime trước rồi cài onnxruntime-gpu (không cài cả hai cùng lúc).
 onnxruntime>=1.16.0         # Chạy model ONNX trên CPU
 
 # ==============================

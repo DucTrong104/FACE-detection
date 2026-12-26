@@ -60,6 +60,9 @@ class LivenessPhase(str, Enum):
     CHALLENGE_ACTIVE = "challenge_active"
     PASSED = "passed"
     TIMED_OUT = "timed_out"
+    RETURN_CENTER = "return_center"
+    SPOOF_SUSPECTED = "spoof_suspected"
+    LOCKED = "locked"
 
 
 class LivenessChallengeKind(str, Enum):
@@ -241,6 +244,8 @@ class LivenessSnapshot:
     timeout_sec: float = 8.0
     passed: bool = False
     timed_out: bool = False
+    step: int = 1
+    total_steps: int = 1
 
 
 @dataclass(frozen=True)

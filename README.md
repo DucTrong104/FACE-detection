@@ -7,12 +7,12 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.0.0-blue.svg" alt="Version">
+  <img src="https://img.shields.io/badge/version-2.1.0-blue.svg" alt="Version">
   <img src="https://img.shields.io/badge/Python-3.11%20%7C%203.12-blue.svg" alt="Python">
   <img src="https://img.shields.io/badge/UI-PySide6-41CD52.svg" alt="PySide6">
-  <img src="https://img.shields.io/badge/ONNX_Runtime-DirectML-green.svg" alt="ONNX Runtime">
+  <img src="https://img.shields.io/badge/ONNX_Runtime-CPU_%7C_DirectML-green.svg" alt="ONNX Runtime">
   <img src="https://img.shields.io/badge/Platform-Windows-lightgrey.svg" alt="Platform">
-  <img src="https://img.shields.io/badge/Tests-190%20Passed%20%2B%20CI-brightgreen.svg" alt="Tests">
+  <img src="https://img.shields.io/badge/Tests-217%20%2B%20CI-brightgreen.svg" alt="Tests">
 </p>
 
 ---
@@ -25,7 +25,7 @@ The system integrates multi-face detection, facial feature extraction, vector si
 
 OLPAI uses **SCRFD** for face detection, **ArcFace** for face embedding extraction, **Qdrant** for facial vector storage and similarity search, and **SQLite** for attendance records.
 
-The application is designed to run locally on Windows with GPU acceleration through ONNX Runtime DirectML on compatible hardware.
+The application is designed to run locally on Windows on CPU by default. GPU acceleration through ONNX Runtime DirectML is optional (see [requirements-directml.txt](requirements-directml.txt)).
 
 ### Key objectives
 
@@ -90,7 +90,9 @@ The application is designed to run locally on Windows with GPU acceleration thro
 ### Liveness Challenge-Response
 
 - Randomized challenge-response mechanism.
-- Head-turn and face-distance challenges.
+- Two random head turns in a row, returning to center in between; turning the wrong way fails the attempt.
+- Temporary lock after repeated wrong turns.
+- Passive anti-spoofing (MiniFASNet) that scores whether the face is a real person or a photo/screen.
 - Challenge timeout.
 - Liveness validation bound to the selected employee and face tracking continuity.
 
@@ -98,7 +100,9 @@ The application is designed to run locally on Windows with GPU acceleration thro
 
 ### Admin Dashboard and Reports
 
-- Independent Tkinter administration dashboard.
+- Password-protected PySide6 administration area (scrypt hash, temporary lock after repeated failures).
+- Duplicate-face scan across employee IDs.
+- Legacy standalone Tkinter dashboard (no password).
 - Attendance record search and filtering.
 - Date-range filtering.
 - Dashboard attendance statistics.
@@ -109,7 +113,8 @@ The application is designed to run locally on Windows with GPU acceleration thro
 ### Performance, Logging and Stability
 
 - Separate UI and Worker threads.
-- GPU inference through ONNX Runtime DirectML.
+- CPU inference by default, optional GPU inference through DirectML or CUDA.
+- Recognition metadata snapshot cache.
 - Rotating application logs.
 - Resource monitoring for RAM and CPU.
 - SQLite database backup and restore validation.
@@ -180,13 +185,14 @@ OLPAI follows a modular computer vision architecture.
 | Face Detection | SCRFD-10GF |
 | Face Recognition | ArcFace |
 | Model Format | ONNX |
-| Inference Runtime | ONNX Runtime DirectML |
-| Vector Database | Qdrant Local |
+| Inference Runtime | ONNX Runtime (CPU, optional DirectML / CUDA) |
+| Anti-Spoofing | MiniFASNet V2 + V1SE (ONNX) |
+| Vector Database | Qdrant Local or Qdrant Server |
 | Relational Database | SQLite |
 | Image Processing | OpenCV |
 | Numerical Processing | NumPy |
-| Administration UI | Tkinter |
-| Camera UI | OpenCV |
+| Administration & Kiosk UI | PySide6 |
+| Legacy UI | Tkinter, OpenCV |
 | UI Processing | Main Thread + Worker Thread |
 
 ---
@@ -331,7 +337,7 @@ FACE-detection/
 - Windows computer.
 - Webcam.
 - CPU compatible with the installed Python and ONNX Runtime packages.
-- Compatible GPU and DirectML support for GPU acceleration.
+- Optional: DirectX 12 GPU for DirectML acceleration.
 
 ### Software
 
@@ -399,6 +405,24 @@ Required model files include:
 
 Additional model files should also be supplied if required by the configured InsightFace model package.
 
+Download the anti-spoofing models (about 3.5 MB, verified by SHA-256):
+
+```powershell
+python scripts/download_antispoof.py
+```
+
+Without these files the application still runs, but only the head-turn challenge protects against spoofing.
+
+### Optional – GPU acceleration on Windows (DirectML)
+
+```powershell
+pip uninstall -y onnxruntime
+pip install -r requirements-directml.txt
+python start.py --check
+```
+
+`Provider` should then show `Dml`. Do not keep `onnxruntime` and `onnxruntime-directml` installed together.
+
 **Important:** The pretrained model weights are not included in this Git repository. Check the applicable model licensing terms before commercial deployment.
 
 ### Step 5 – Configure the environment
@@ -417,7 +441,9 @@ Use `.env.example` as a configuration template if provided. Never commit actual 
 python -m ui.app
 ```
 
-Switch seamlessly between **Admin Management** (Dashboard, Employees CRUD, Attendance History, CSV Reports, System Settings) and **Kiosk Attendance Camera** from the unified window.
+On first launch the application asks for an administrator password. It then opens in Kiosk mode, and the password is required each time you enter the admin area. To reset a forgotten password, delete `data/config/admin_auth.json` and restart.
+
+Switch between **Admin Management** (Dashboard, Employees CRUD, Attendance History, CSV Reports, System Settings) and **Kiosk Attendance Camera** from the unified window.
 
 ### Option B – Quick CLI & Legacy Launcher (`start.py`)
 
@@ -447,7 +473,13 @@ Register an employee:
 python start.py --register
 ```
 
-Open the administration dashboard:
+Find one face registered under several IDs (the usual cause of the "Ambiguous" status):
+
+```powershell
+python start.py --check-duplicates
+```
+
+Open the legacy administration dashboard (no password, for local maintenance only):
 
 ```powershell
 python start.py --dashboard
@@ -605,7 +637,7 @@ Bounding-box area is only an approximate proximity indicator and does not repres
 
 ### GPU Acceleration
 
-ONNX Runtime DirectML is used for GPU inference on compatible Windows hardware.
+Inference runs on CPU by default. `DET_SIZE=320` is the default detector input; raise it to 480 or 640 if people stand far from the camera. ONNX Runtime DirectML can be installed for GPU inference on compatible Windows hardware.
 
 Qdrant and SQLite handle vector retrieval and attendance data operations separately from neural network inference.
 
@@ -629,7 +661,9 @@ Recommended deployment practices:
 
 OLPAI is designed for local processing using local model files, Qdrant Local and SQLite. Network behavior should still be audited before making strict claims about zero outbound traffic.
 
-The current liveness challenge is experimental and should not be considered a complete biometric security or anti-spoofing solution.
+The admin password protects the PySide6 application only. Anyone who can open a terminal or the project folder can still use the CLI scripts and read the data files.
+
+The liveness challenge and passive anti-spoofing reduce photo and screen attacks but should not be considered a complete biometric security or anti-spoofing solution.
 
 ---
 
@@ -742,8 +776,21 @@ The system should be tested under real operating conditions before production de
 - [x] **Phase 5 (`deployment/`, `.github/workflows/ci.yml`):** Pinned Qdrant `v1.20.1` Docker Compose (`127.0.0.1` loopback-only binding, named volume, `/readyz` healthcheck) and GitHub Actions CI (offscreen UI tests, repo biometric-leak hygiene check, live Qdrant server integration job).
 - [x] **Phase 6 (`docs/`, `evaluation/`):** Complete operational, architecture, backup/restore, threshold calibration (`select_threshold.py`), and model FPS benchmark (`benchmark_models.py`) tooling & documentation.
 
-**Testing status (v2.0.0):**
-- **190/190 automated tests passing** (`pytest tests -v`), covering core recognition, generation-based crash-safe storage, multi-face sessions, workers, offscreen PySide6 Admin & Kiosk UIs, failure modes, and live Qdrant `v1.20.1` server integration.
+### Version 2.1.0 – Security, Correctness and Speed Fixes
+
+- [x] Password-protected admin area.
+- [x] Passive anti-spoofing and a two-step randomized head-turn challenge.
+- [x] Duplicate-face scan for existing data.
+- [x] Enrollment rejects blurry photos and photos of different people under one ID.
+- [x] Vietnamese search ("Đức", "đức", "duc").
+- [x] Forgotten check-out no longer blocks the next morning (`MAX_SHIFT_HOURS`, default 12).
+- [x] SQLite restore is correct after a crash (stale WAL removed).
+- [x] AI model failures are reported instead of shown as "no face".
+- [x] Admin UI no longer freezes during enrollment.
+- [x] Faster matching with many employees; lighter detector input by default.
+
+**Testing status (v2.1.0):**
+- **217 automated tests** (`pytest tests -v`), covering core recognition, generation-based crash-safe storage, multi-face sessions, workers, offscreen PySide6 Admin & Kiosk UIs, failure modes, and live Qdrant `v1.20.1` server integration.
 
 ### Documentation (Phase 5 & Phase 6)
 
@@ -757,7 +804,7 @@ The system should be tested under real operating conditions before production de
 ### Future Development
 
 - [ ] Independent recognition benchmark and threshold calibration.
-- [ ] Production-grade anti-spoofing.
+- [ ] Measure anti-spoofing (APCER / BPCER) on the deployment camera.
 - [ ] Real-world multi-face camera validation.
 - [ ] Multi-camera support.
 - [ ] Role-based access control.
@@ -768,7 +815,7 @@ The system should be tested under real operating conditions before production de
 
 ## 16. Version
 
-**Current Version:** v2.0.0  
+**Current Version:** v2.1.0  
 **Release:** Layered Enterprise Desktop UI (PySide6), Generation Storage & Docker Qdrant  
 **Branches:** `release/2.0.0` / `release/develop`  
 **Repository:** https://github.com/DucTrong104/FACE-detection
@@ -793,7 +840,7 @@ GitHub: https://github.com/DucTrong104
 ---
 
 <p align="center">
-  <strong>OLPAI v2.0.0</strong>
+  <strong>OLPAI v2.1.0</strong>
   <br>
   AI-powered attendance automation.
 </p>
@@ -821,11 +868,10 @@ See the detailed documentation at [evaluation/README.md](evaluation/README.md).
 
 The system includes an experimental **Challenge-Response** mechanism in `core/liveness.py` before allowing attendance intent:
 
-- Randomized challenge selection:
-  - Turn head LEFT.
-  - Turn head RIGHT.
-  - Move closer to the camera.
-- Challenge timeout: 8 seconds.
+- Two random steps (`LIVENESS_STEPS`), each LEFT or RIGHT, returning to center in between.
+- A wrong turn fails the attempt; repeated mistakes lock the employee for a short time.
+- Step timeout: 8 seconds.
+- Passive score from MiniFASNet (`ANTISPOOF_ENABLED`, `ANTISPOOF_THRESHOLD`).
 - Validation based on SCRFD five-point facial landmarks and bounding-box size.
 - Liveness state is associated with the selected employee and face continuity.
 
@@ -877,6 +923,6 @@ The v1.5.1 unit test suite includes tests for:
 - Liveness identity and bounding-box validation.
 - Database error handling.
 
-**Latest reported result (v2.0.0):** 190/190 automated tests passed (`pytest tests -v`), plus GitHub Actions CI verification.
+**Latest reported result (v2.1.0):** 217 automated tests passed (`pytest tests -v`), plus GitHub Actions CI verification.
 
 Hardware-level multi-face camera validation and real-dataset FAR/FRR/EER benchmark reporting remain recommended for deployment sign-off.

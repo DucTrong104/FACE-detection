@@ -20,7 +20,7 @@ from typing import List, Optional
 from loguru import logger
 
 from core.config import config
-from core.face_detector import DetectedFace, _ORT_INIT_LOCK
+from core.face_detector import INFERENCE_LOCK, DetectedFace, _ORT_INIT_LOCK
 
 
 @dataclass
@@ -184,7 +184,8 @@ class FaceRecognizer:
             aligned = self.align_face(image, face.landmarks)
 
             # Bước 2: Đưa vào ArcFace — trả về vector shape (1, 512)
-            embedding = self._recognizer.get_feat(aligned)
+            with INFERENCE_LOCK:
+                embedding = self._recognizer.get_feat(aligned)
 
             # Flatten (1, 512) → (512,) — bắt buộc trước khi lưu Qdrant
             embedding = embedding.flatten()
@@ -217,7 +218,8 @@ class FaceRecognizer:
 
         try:
             # app.get() chạy cả SCRFD lẫn ArcFace trong một lần
-            raw_faces = self._app.get(image)
+            with INFERENCE_LOCK:
+                raw_faces = self._app.get(image)
             results = []
 
             for raw_face in raw_faces:

@@ -25,7 +25,9 @@ import cv2
 from loguru import logger
 
 from core.config import config
-from core.face_detector import FaceDetector, DetectedFace
+from core.antispoof import AntiSpoofDetector
+from core.face_detector import FaceDetector, DetectedFace, FaceDetectionError
+from core.face_quality import count_identity_groups, face_sharpness
 from core.face_recognizer import FaceRecognizer, FaceEmbedding
 from core.vector_store import (
     VectorStore,
@@ -134,6 +136,7 @@ class RecognitionResult:
     processing_time_ms: float            # thời gian xử lý (ms)
     aligned_face: Optional[np.ndarray] = field(default=None)  # ảnh 112x112
     error_message: Optional[str] = field(default=None)        # chi tiết lỗi hạ tầng nếu có
+    real_score: Optional[float] = field(default=None)         # xác suất người thật (None nếu không đo)
 
     # --- Shortcut properties ---
 
@@ -235,6 +238,7 @@ class FaceRecognitionPipeline:
         self.detector   = FaceDetector()
         self.recognizer = FaceRecognizer()
         self.store      = VectorStore()
+        self.antispoof  = AntiSpoofDetector()
         self._initialized = False
 
     def initialize(self) -> None:
@@ -250,6 +254,7 @@ class FaceRecognitionPipeline:
 
         self.detector.initialize()
         self.recognizer.initialize()
+        self.antispoof.initialize()
         self.store.initialize()
 
         elapsed = (time.time() - t0) * 1000
@@ -282,7 +287,7 @@ class FaceRecognitionPipeline:
         t_frame_start = time.time()
 
         # Bước 1: Phát hiện khuôn mặt bằng SCRFD
-        faces = self.detector.detect(frame, min_face_size=self.MIN_FACE_SIZE)
+        faces = self.detector.detect(frame, min_face_size=self.MIN_FACE_SIZE, raise_on_error=True)
 
         results = []
         for face in faces:
@@ -381,6 +386,12 @@ class FaceRecognitionPipeline:
             "ambiguous": RecognitionStatus.AMBIGUOUS,
         }.get(status_str, RecognitionStatus.UNKNOWN)
 
+        # Bước 4: chỉ đo người thật/giả cho khuôn mặt đã nhận ra (người lạ không chấm công được)
+        real_score: Optional[float] = None
+        antispoof = getattr(self, "antispoof", None)
+        if status == RecognitionStatus.RECOGNIZED and antispoof is not None:
+            real_score = antispoof.real_score(frame, face.bbox)
+
         processing_time = (time.time() - t_start) * 1000
 
         sim_str = f"{match.similarity:.3f}" if match else "0.000"
@@ -388,6 +399,7 @@ class FaceRecognitionPipeline:
             f"Face | status={status.value} | "
             f"{'→ ' + match.employee_id if match else 'Unknown'} | "
             f"sim={sim_str} | "
+            f"real={'n/a' if real_score is None else f'{real_score:.2f}'} | "
             f"{processing_time:.1f}ms"
         )
 
@@ -398,6 +410,7 @@ class FaceRecognitionPipeline:
             match=match,
             processing_time_ms=processing_time,
             aligned_face=face_embedding.aligned_face,
+            real_score=real_score,
         )
 
     def process_image(self, image_path: str) -> List[RecognitionResult]:
@@ -492,9 +505,13 @@ class FaceRecognitionPipeline:
 
             valid_embeddings = []
             failed_images = 0
+            blurry_images = 0
 
             for i, img in enumerate(images):
-                faces = self.detector.detect(img, min_face_size=self.MIN_FACE_SIZE)
+                try:
+                    faces = self.detector.detect(img, min_face_size=self.MIN_FACE_SIZE, raise_on_error=True)
+                except FaceDetectionError as exc:
+                    return False, f"{exc}. Hủy đăng ký, dữ liệu cũ được giữ nguyên."
                 if len(faces) == 0:
                     logger.warning(f"Ảnh {i+1}: Không phát hiện khuôn mặt")
                     failed_images += 1
@@ -520,14 +537,32 @@ class FaceRecognitionPipeline:
                     failed_images += 1
                     continue
 
+                sharpness = face_sharpness(getattr(fe, "aligned_face", None))
+                if sharpness is not None and sharpness < config.ENROLL_MIN_SHARPNESS:
+                    logger.warning(
+                        f"Ảnh {i+1}: Khuôn mặt quá mờ "
+                        f"(độ nét={sharpness:.0f} < {config.ENROLL_MIN_SHARPNESS:.0f})"
+                    )
+                    failed_images += 1
+                    blurry_images += 1
+                    continue
+
                 valid_embeddings.append(fe.embedding)
                 logger.debug(f"Ảnh {i+1}: Trích xuất embedding thành công")
+
+            if count_identity_groups(valid_embeddings, config.ENROLL_MIN_SAMPLE_CONSISTENCY) > 1:
+                return False, (
+                    "Các ảnh đã chọn có vẻ thuộc về nhiều người khác nhau. "
+                    "Hãy chọn ảnh của đúng một người cho mỗi mã nhân viên."
+                )
 
         if len(valid_embeddings) < min_samples:
             total_in = len(embeddings) if embeddings is not None else len(images)
             msg = (
                 f"Chỉ trích xuất được {len(valid_embeddings)}/{total_in} embedding "
-                f"(cần đủ {min_samples}). "
+                f"(cần đủ {min_samples}"
+                + (f", {blurry_images} ảnh quá mờ" if embeddings is None and blurry_images else "")
+                + "). "
                 f"Hủy đăng ký, vui lòng thực hiện lại từ đầu."
             )
             return False, msg
@@ -930,7 +965,7 @@ class FaceRecognitionPipeline:
 
         images = []
         for p in sorted(image_paths):
-            img = cv2.imread(str(p))
+            img = FaceDetector.preprocess_image(str(p))
             if img is not None:
                 images.append(img)
 

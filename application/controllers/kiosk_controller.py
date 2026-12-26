@@ -34,6 +34,7 @@ from application.workers.kiosk_models import (
 from application.workers.kiosk_signals import KioskSignals
 from application.workers.recognition_worker import KioskPriorityZoneSelector, RecognitionWorker
 from core.attendance_session import IntentAttendanceSession, SessionState
+from core.config import config
 from core.liveness import LivenessChallenge
 from core.pipeline import FrameResult, RecognitionStatus
 
@@ -87,6 +88,7 @@ class KioskController:
         camera_source: Any = None,
         auto_reconnect_camera: bool = False,
         max_camera_read_failures: int = 5,
+        liveness_steps: Optional[int] = None,
     ):
         self.resources = resources
         self.system = SystemService(resources)
@@ -111,6 +113,8 @@ class KioskController:
         self.liveness = LivenessChallenge(
             timeout_sec=liveness_timeout_sec,
             mirrored_input=False,
+            required_steps=config.LIVENESS_STEPS if liveness_steps is None else liveness_steps,
+            real_score_threshold=config.ANTISPOOF_THRESHOLD,
         )
 
         self.recognition_worker = RecognitionWorker(

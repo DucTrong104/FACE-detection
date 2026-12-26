@@ -49,6 +49,34 @@ def validate_sqlite_db(db_path: Path, required_table: str = "attendance") -> Non
         conn.close()
 
 
+def _discard_stale_wal(db_path: Path) -> None:
+    """
+    Dọn file -wal/-shm của database sắp bị thay thế. Nếu để lại (sau khi ứng dụng sập),
+    SQLite sẽ phát lại các giao dịch cũ lên bản vừa khôi phục.
+    """
+    for suffix in ("-wal", "-shm"):
+        side = Path(str(db_path) + suffix)
+        if side.exists():
+            try:
+                side.unlink()
+            except OSError as exc:
+                raise PermissionError(
+                    f"Database đang được sử dụng, hãy đóng ứng dụng trước khi khôi phục: {side}"
+                ) from exc
+
+
+def _checkpoint_existing(db_path: Path) -> None:
+    """Gộp WAL vào file chính để database hiện tại vẫn đầy đủ nếu việc khôi phục dừng giữa chừng."""
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=10.0)
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            conn.close()
+    except sqlite3.DatabaseError:
+        pass  # database hiện tại đã hỏng: vẫn cho khôi phục
+
+
 def backup_sqlite(
     source_db: Path = DEFAULT_DB,
     backup_dir: Path = DEFAULT_BACKUP_DIR,
@@ -113,6 +141,9 @@ def restore_sqlite(
             src_conn.close()
 
         validate_sqlite_db(tmp_path)
+        if dst_path.exists():
+            _checkpoint_existing(dst_path)
+        _discard_stale_wal(dst_path)
         os.replace(str(tmp_path), str(dst_path))
         return True
     except Exception:

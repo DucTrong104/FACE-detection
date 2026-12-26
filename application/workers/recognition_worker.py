@@ -427,6 +427,7 @@ class RecognitionWorker:
             bbox=selected_face.detected_face.bbox,
             frame_h=frame_h,
             now=now,
+            real_score=selected_face.real_score,
         )
         if liv_state is None:
             snap = LivenessSnapshot(
@@ -438,35 +439,29 @@ class RecognitionWorker:
                 passed=False,
                 timed_out=False,
             )
-        elif liv_state.passed:
-            snap = LivenessSnapshot(
-                phase=LivenessPhase.PASSED,
-                challenge=_CHALLENGE_MAP.get(liv_state.challenge),
-                employee_id=selected_face.employee_id,
-                remaining_sec=float(liv_state.remaining_sec),
-                timeout_sec=self._liveness_timeout_sec,
-                passed=True,
-                timed_out=False,
-            )
-        elif liv_state.timed_out:
-            snap = LivenessSnapshot(
-                phase=LivenessPhase.TIMED_OUT,
-                challenge=_CHALLENGE_MAP.get(liv_state.challenge),
-                employee_id=selected_face.employee_id,
-                remaining_sec=0.0,
-                timeout_sec=self._liveness_timeout_sec,
-                passed=False,
-                timed_out=True,
-            )
         else:
+            if liv_state.passed:
+                phase = LivenessPhase.PASSED
+            elif liv_state.locked:
+                phase = LivenessPhase.LOCKED
+            elif liv_state.timed_out:
+                phase = LivenessPhase.TIMED_OUT
+            elif liv_state.spoof_suspected:
+                phase = LivenessPhase.SPOOF_SUSPECTED
+            elif self._liveness.waiting_for_center:
+                phase = LivenessPhase.RETURN_CENTER
+            else:
+                phase = LivenessPhase.CHALLENGE_ACTIVE
             snap = LivenessSnapshot(
-                phase=LivenessPhase.CHALLENGE_ACTIVE,
+                phase=phase,
                 challenge=_CHALLENGE_MAP.get(liv_state.challenge),
                 employee_id=selected_face.employee_id,
                 remaining_sec=float(liv_state.remaining_sec),
                 timeout_sec=self._liveness_timeout_sec,
-                passed=False,
-                timed_out=False,
+                passed=liv_state.passed,
+                timed_out=liv_state.timed_out,
+                step=liv_state.step,
+                total_steps=liv_state.total_steps,
             )
         self._last_liveness_snapshot = snap
         return snap

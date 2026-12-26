@@ -27,4 +27,4 @@
 
 - **Dữ liệu sinh trắc học:** Ảnh khuôn mặt và vector embedding 512 chiều là dữ liệu nhạy cảm; chỉ thu thập khi có sự đồng ý rõ ràng, giữ `SAVE_ENROLLMENT_IMAGES=false` theo mặc định, và không đẩy `data/` hoặc `qdrant_storage/` lên repository công khai.
 - **Model InsightFace:** Các gói pretrained (`buffalo_l`, `buffalo_s`, ...) thường chỉ cho phép sử dụng **phi thương mại / nghiên cứu học thuật**; cần kiểm tra giấy phép trước khi triển khai thương mại hoặc phân phối lại.
-- **Giới hạn anti-spoofing:** Thử thách quay đầu / tiến lại gần dựa trên landmark 2D chỉ mang tính minh họa (dễ bị video replay vượt qua), không thay thế giải pháp PAD chuyên dụng (3D/IR/passive liveness).
+- **Giới hạn anti-spoofing:** Thử thách quay đầu / tiến lại gần dựa trên landmark 2D được bổ sung MiniFASNet từ v2.1.0, nhưng chưa đo APCER/BPCER trên camera thật nên không thay thế giải pháp PAD chuyên dụng (3D/IR/passive liveness).

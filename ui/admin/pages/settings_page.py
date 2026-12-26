@@ -83,8 +83,9 @@ class SettingsPage(QWidget):
             show_warning(self, "Chưa sẵn sàng", "Hệ thống backend chưa được khởi tạo.")
             return
         folder = QFileDialog.getExistingDirectory(self, "Chọn thư mục lưu bản sao lưu SQLite")
-        backup_dir = Path(folder) if folder else None
-        res = self.controller.backup_database(backup_dir=backup_dir)
+        if not folder:
+            return  # người dùng bấm Hủy
+        res = self.controller.backup_database(backup_dir=Path(folder))
         if res.ok:
             self.lbl_backup.setText(res.message)
             show_info(self, "Sao lưu thành công", res.message)

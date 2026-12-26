@@ -139,7 +139,7 @@ class TestPhase3KioskControllerAndUI(unittest.TestCase):
         self.resources.initialize()
         self.controller = KioskController(
             self.resources,
-            require_liveness=True,
+            require_liveness=True, liveness_steps=1,
             max_stale_sec=1.5,
             min_iou=0.25,
             liveness_timeout_sec=8.0,
@@ -340,7 +340,7 @@ class TestPhase3KioskControllerAndUI(unittest.TestCase):
         self.assertTrue(win.check_in_btn.isEnabled())
 
     def test_kiosk_ui_smoke_offscreen_rendering_confirmation_and_close_teardown(self):
-        ctrl = KioskController(self.resources, require_liveness=True)
+        ctrl = KioskController(self.resources, require_liveness=True, liveness_steps=1)
         win = KioskWindow(ctrl, auto_start_on_show=False)
         win.resize(1100, 680)
 

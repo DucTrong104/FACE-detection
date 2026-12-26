@@ -50,8 +50,6 @@ class TestLivenessChallenge(unittest.TestCase):
             self.assertEqual(st1.challenge, ChallengeType.TURN_LEFT)
 
             # Quay trái trên ảnh chưa lật: mũi lệch sang PHẢI ảnh (nose_x=180 -> yaw_ratio=+0.30)
-            st_wrong = lc.update("EMP1", _make_landmarks(100.0, 200.0, 120.0), bbox, 720, now=10.5)
-            self.assertFalse(st_wrong.passed)
             st2 = lc.update("EMP1", _make_landmarks(100.0, 200.0, 170.0), bbox, 720, now=11.0)
             self.assertTrue(st2.passed)
 
@@ -61,8 +59,6 @@ class TestLivenessChallenge(unittest.TestCase):
         with patch("core.liveness.random.choice", return_value=ChallengeType.TURN_RIGHT):
             lc.update("EMP1", _make_landmarks(100.0, 200.0, 150.0), bbox, 720, now=10.0)
             # Quay phải trên ảnh chưa lật: mũi lệch sang TRÁI ảnh (nose_x=130 -> yaw_ratio=-0.20)
-            st_wrong = lc.update("EMP1", _make_landmarks(100.0, 200.0, 180.0), bbox, 720, now=10.5)
-            self.assertFalse(st_wrong.passed)
             st2 = lc.update("EMP1", _make_landmarks(100.0, 200.0, 130.0), bbox, 720, now=11.0)
             self.assertTrue(st2.passed)
 

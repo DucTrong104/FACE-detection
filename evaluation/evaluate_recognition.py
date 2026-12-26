@@ -13,7 +13,6 @@ from itertools import combinations
 from pathlib import Path
 from typing import Dict, List, Tuple
 
-import cv2
 import numpy as np
 from loguru import logger
 
@@ -70,7 +69,7 @@ def extract_dataset_embeddings(
     for person_id, img_paths in persons.items():
         for img_path in img_paths:
             stats["total_images"] += 1
-            image = cv2.imread(str(img_path))
+            image = FaceDetector.preprocess_image(str(img_path))
             if image is None or image.size == 0:
                 logger.warning(f"[SKIP] Không đọc được ảnh: {img_path}")
                 stats["invalid_images"] += 1

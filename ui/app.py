@@ -9,6 +9,8 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from application.resources.resource_container import ResourceContainer
+from application.services.auth_service import AdminAuthService
+from ui.components.auth_dialog import AdminAuthDialog
 from ui.main_window import MainWindow
 from ui.theme.fonts import get_app_font
 
@@ -38,6 +40,7 @@ def create_application(
     argv: Optional[List[str]] = None,
     resources: Optional[ResourceContainer] = None,
     initial_mode: str = "admin",
+    auth: Optional[AdminAuthService] = None,
 ) -> Tuple[QApplication, MainWindow]:
     """Bootstrap QApplication + MainWindow sharing a single ResourceContainer."""
     app = QApplication.instance()
@@ -52,15 +55,18 @@ def create_application(
 
     install_exception_hook()
     container = resources if resources is not None else ResourceContainer()
-    window = MainWindow(resources=container, initial_mode=initial_mode)
+    window = MainWindow(resources=container, initial_mode=initial_mode, auth=auth)
     app.aboutToQuit.connect(window.shutdown)
     return app, window
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     """Desktop entry point."""
-    app, window = create_application(argv=argv)
+    auth = AdminAuthService()
+    app, window = create_application(argv=argv, auth=auth)
     window.show()
+    if not auth.is_configured:
+        AdminAuthDialog(auth, parent=window).exec()
     QTimer.singleShot(0, window.start_backend_async)
     return app.exec()
 

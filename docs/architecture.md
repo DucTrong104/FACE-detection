@@ -28,7 +28,7 @@ FACE-detection/
         ├── FaceRecognizer (ArcFace) → align 112x112 + L2-normalized embedding (512-d)
         ├── VectorStore (Qdrant local/server/memory) → match_with_status() (1 query)
         ├── Priority Zone (40% x 55%) + hysteresis + grace frames
-        └── LivenessChallenge (turn left/right, move closer, timeout 8s)
+        └── LivenessChallenge (2 lần quay đầu ngẫu nhiên, timeout 8s/bước) + AntiSpoofDetector (MiniFASNet)
         │
         ▼
   KioskController / AdminController

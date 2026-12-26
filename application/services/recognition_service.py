@@ -25,8 +25,9 @@ class RecognitionService:
             return ServiceResult.failure("INVALID_FRAME", "Frame đầu vào rỗng hoặc None.")
         ts = captured_at if captured_at is not None else time.time()
         try:
-            with self._res.qdrant_lock:
-                frame_result = self._res.pipeline.process_frame(frame_bgr)
+            # Không giữ qdrant_lock khi chạy AI: VectorStore đã tự khóa client,
+            # giữ thêm khóa ở đây sẽ làm đứng giao diện Admin.
+            frame_result = self._res.pipeline.process_frame(frame_bgr)
         except Exception as exc:
             return ServiceResult.failure("RECOGNITION_ERROR", f"Lỗi nhận diện frame: {exc}")
 
