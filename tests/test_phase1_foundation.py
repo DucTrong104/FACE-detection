@@ -33,14 +33,20 @@ def _unit_vec(seed: int, dim: int = 512) -> np.ndarray:
 
 class TestDataDirResolution(unittest.TestCase):
     def test_priority_order(self):
-        # 1. OLPAI_DATA_DIR overrides Windows frozen and Docker
-        p1 = resolve_data_dir(
-            env={"OLPAI_DATA_DIR": "D:/custom_olpai", "LOCALAPPDATA": "C:/Users/Test/AppData/Local", "OLPAI_ENV": "docker"},
-            is_frozen=True,
-            platform_name="nt",
-            docker_env_exists=True,
-        )
-        self.assertEqual(p1, Path("D:/custom_olpai"))
+        # 1. OLPAI_DATA_DIR overrides Windows frozen and Docker (use real temp abs path for cross-platform CI)
+        with tempfile.TemporaryDirectory() as tmp_override:
+            override_path = Path(tmp_override).resolve()
+            p1 = resolve_data_dir(
+                env={
+                    "OLPAI_DATA_DIR": str(override_path),
+                    "LOCALAPPDATA": "C:/Users/Test/AppData/Local",
+                    "OLPAI_ENV": "docker",
+                },
+                is_frozen=True,
+                platform_name="nt",
+                docker_env_exists=True,
+            )
+            self.assertEqual(p1, override_path)
 
         # 2. Windows packaged mode -> %LOCALAPPDATA%\OLPAI
         p2 = resolve_data_dir(
@@ -78,6 +84,23 @@ class TestDataDirResolution(unittest.TestCase):
 
             ensure_dir_writable(target)
             self.assertEqual(existing.read_text(encoding="utf-8"), "important")
+
+    def test_nt_explicit_drive_path_preserved_cross_platform(self):
+        p_win = resolve_data_dir(
+            env={"OLPAI_DATA_DIR": "D:/custom_olpai"},
+            is_frozen=True,
+            platform_name="nt",
+            docker_env_exists=True,
+        )
+        self.assertEqual(p_win, Path("D:/custom_olpai"))
+
+        p_rel = resolve_data_dir(
+            env={"OLPAI_DATA_DIR": "custom_rel"},
+            is_frozen=False,
+            platform_name="nt",
+            docker_env_exists=False,
+        )
+        self.assertEqual(p_rel, (CONFIG_BASE_DIR / "custom_rel").resolve())
 
 
 class TestQdrantServerLifecycle(unittest.TestCase):
