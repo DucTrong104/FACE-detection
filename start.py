@@ -496,6 +496,8 @@ def main():
     mode_group.add_argument("--register",   action="store_true", help="Đăng ký nhân viên mới qua camera")
     mode_group.add_argument("--list",       action="store_true", help="Xem danh sách nhân viên đã đăng ký")
     mode_group.add_argument("--delete",     metavar="EMPLOYEE_ID", help="Xóa dữ liệu sinh trắc học của nhân viên theo mã")
+    mode_group.add_argument("--ui",         action="store_true", help="Mở giao diện v2.0 (Kiosk + Admin có mật khẩu)")
+    mode_group.add_argument("--check-duplicates", action="store_true", help="Tìm một khuôn mặt bị đăng ký dưới nhiều mã")
     mode_group.add_argument("--check",      action="store_true", help="Chỉ kiểm tra môi trường")
     mode_group.add_argument("--attendance", action="store_true", help="Xem bảng chấm công hôm nay (GMT+7)")
     mode_group.add_argument("--dashboard",  action="store_true", help="Mở giao diện quản lý & xuất báo cáo chấm công")
@@ -516,6 +518,12 @@ def main():
     if args.check:
         print("Môi trường OK!")
         return
+
+    if args.ui:
+        sys.exit(subprocess.run([sys.executable, "-m", "ui.app"], check=False).returncode)
+    if args.check_duplicates:
+        script = os.path.join(BASE_DIR, "scripts", "register_employee.py")
+        sys.exit(subprocess.run([sys.executable, script, "--check-duplicates"], check=False).returncode)
 
     if args.register:
         run_register()

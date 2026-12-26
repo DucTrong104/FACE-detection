@@ -1,0 +1,52 @@
+# ==============================================================================
+# OLPAI — Phase 5: Qdrant Vector Database (Docker Compose)
+#
+# Usage (from repository root):
+#   (optional) copy deployment\.env.example deployment\.env   # compose-level overrides
+#   docker compose -f deployment/docker-compose.yml up -d
+#   docker compose -f deployment/docker-compose.yml ps
+#   docker compose -f deployment/docker-compose.yml logs -f qdrant
+#   docker compose -f deployment/docker-compose.yml down
+#
+# Security note:
+#   Ports are bound strictly to 127.0.0.1 (loopback only) so Qdrant is never
+#   exposed directly to the LAN or public internet by default.
+# ==============================================================================
+
+name: olpai
+
+services:
+  qdrant:
+    # [FIX] Ghim v1.20.1 cùng minor với qdrant-client (1.20.x) thay vì v1.13.6.
+    # Lý do: Qdrant chỉ đảm bảo tương thích khi client/server lệch tối đa 1 minor version.
+    image: qdrant/qdrant:${QDRANT_IMAGE_TAG:-v1.20.1}
+    container_name: olpai-qdrant
+    restart: unless-stopped
+    ports:
+      # REST API & Web Dashboard: http://127.0.0.1:6333/dashboard
+      - "127.0.0.1:${QDRANT_PORT:-6333}:6333"
+      # gRPC API (loopback only)
+      - "127.0.0.1:${QDRANT_GRPC_PORT:-6334}:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    environment:
+      - QDRANT__SERVICE__GRPC_PORT=6334
+      - QDRANT__LOG_LEVEL=${QDRANT_LOG_LEVEL:-INFO}
+      # Uncomment to require an API key in production / shared environments:
+      # - QDRANT__SERVICE__API_KEY=${QDRANT_API_KEY}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bash",
+          "-c",
+          "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+volumes:
+  qdrant_data:
+    name: olpai_qdrant_data

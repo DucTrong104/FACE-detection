@@ -1,0 +1,6 @@
+# -*- coding: utf-8 -*-
+# Tăng tốc GPU trên Windows qua DirectML (AMD / Intel / NVIDIA, cần DirectX 12).
+# Gỡ bản CPU TRƯỚC khi cài, không để hai bản cùng lúc:
+#   pip uninstall -y onnxruntime
+#   pip install -r requirements-directml.txt
+onnxruntime-directml>=1.20.0

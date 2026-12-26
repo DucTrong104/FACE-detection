@@ -1,0 +1,112 @@
+/* OLPAI Dark Enterprise Theme */
+
+QWidget {
+    background-color: #0B1120;
+    color: #F8FAFC;
+    font-family: "Segoe UI", Arial, sans-serif;
+    font-size: 13px;
+}
+
+QMainWindow, QDialog {
+    background-color: #0B1120;
+}
+
+QFrame#Sidebar {
+    background-color: #111827;
+    border-right: 1px solid #1E293B;
+}
+
+QFrame#Topbar {
+    background-color: #111827;
+    border-bottom: 1px solid #1E293B;
+}
+
+QFrame#StatCard, QFrame#SurfaceCard {
+    background-color: #1E293B;
+    border: 1px solid #334155;
+    border-radius: 10px;
+}
+
+QLabel#MutedLabel {
+    color: #94A3B8;
+    background-color: transparent;
+}
+
+QLabel#HeadingLabel {
+    color: #F8FAFC;
+    font-size: 18px;
+    font-weight: 600;
+    background-color: transparent;
+}
+
+QPushButton {
+    background-color: #1E293B;
+    color: #F8FAFC;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 8px 14px;
+    font-weight: 500;
+}
+
+QPushButton:hover {
+    background-color: #263349;
+    border-color: #475569;
+}
+
+QPushButton[variant="primary"] {
+    background-color: #3B82F6;
+    border-color: #3B82F6;
+    color: #FFFFFF;
+}
+
+QPushButton[variant="primary"]:hover {
+    background-color: #2563EB;
+}
+
+QPushButton[navActive="true"] {
+    background-color: #1D4ED8;
+    border-color: #3B82F6;
+    color: #FFFFFF;
+    text-align: left;
+}
+
+QPushButton[navButton="true"] {
+    background-color: transparent;
+    border: 1px solid transparent;
+    text-align: left;
+    padding: 10px 14px;
+}
+
+QPushButton[navButton="true"]:hover {
+    background-color: #1E293B;
+}
+
+QTableWidget {
+    background-color: #111827;
+    alternate-background-color: #162033;
+    gridline-color: #1E293B;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    selection-background-color: #1D4ED8;
+}
+
+QHeaderView::section {
+    background-color: #1E293B;
+    color: #CBD5E1;
+    padding: 8px;
+    border: none;
+    border-bottom: 1px solid #334155;
+    font-weight: 600;
+}
+
+QLineEdit, QComboBox, QDateEdit {
+    background-color: #111827;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 6px 10px;
+    color: #F8FAFC;
+}
+
+QLineEdit:focus, QComboBox:focus, QDateEdit:focus {
+    border-color: #3B82F6;
+}

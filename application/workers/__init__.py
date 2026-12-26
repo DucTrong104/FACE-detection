@@ -1,0 +1,60 @@
+"""Background worker threads and PySide6 signal adapters."""
+
+from application.workers.camera_worker import CameraWorker
+from application.workers.kiosk_models import (
+    PRIORITY_ZONE_HEIGHT_RATIO,
+    PRIORITY_ZONE_WIDTH_RATIO,
+    AttendanceAction,
+    AttendanceFeedback,
+    AttendanceFeedbackStatus,
+    CameraFramePayload,
+    CameraState,
+    CancelReason,
+    KioskFaceItem,
+    KioskFaceStatus,
+    KioskSessionState,
+    KioskUIState,
+    LivenessChallengeKind,
+    LivenessPhase,
+    LivenessSnapshot,
+    PendingConfirmation,
+    PriorityZoneRect,
+    PriorityZoneState,
+    RecognitionPacket,
+    WorkerErrorCode,
+    WorkerErrorEvent,
+    compute_priority_zone_rect,
+)
+from application.workers.kiosk_signals import KioskSignals
+from application.workers.recognition_worker import KioskPriorityZoneSelector, RecognitionWorker
+from application.workers.report_worker import ReportWorker
+
+__all__ = [
+    "PRIORITY_ZONE_HEIGHT_RATIO",
+    "PRIORITY_ZONE_WIDTH_RATIO",
+    "AttendanceAction",
+    "AttendanceFeedback",
+    "AttendanceFeedbackStatus",
+    "CameraFramePayload",
+    "CameraState",
+    "CameraWorker",
+    "CancelReason",
+    "KioskFaceItem",
+    "KioskFaceStatus",
+    "KioskPriorityZoneSelector",
+    "KioskSessionState",
+    "KioskSignals",
+    "KioskUIState",
+    "LivenessChallengeKind",
+    "LivenessPhase",
+    "LivenessSnapshot",
+    "PendingConfirmation",
+    "PriorityZoneRect",
+    "PriorityZoneState",
+    "RecognitionPacket",
+    "RecognitionWorker",
+    "ReportWorker",
+    "WorkerErrorCode",
+    "WorkerErrorEvent",
+    "compute_priority_zone_rect",
+]

@@ -20,7 +20,7 @@ from typing import List, Optional
 from loguru import logger
 
 from core.config import config
-from core.face_detector import DetectedFace
+from core.face_detector import INFERENCE_LOCK, DetectedFace, _ORT_INIT_LOCK
 
 
 @dataclass
@@ -73,50 +73,44 @@ class FaceRecognizer:
         if self._initialized:
             return
 
-        try:
-            from insightface.app import FaceAnalysis
-            import onnxruntime as ort
+        with _ORT_INIT_LOCK:
+            if self._initialized:
+                return
 
-            logger.info(
-                f"Đang tải ArcFace model: {config.INSIGHTFACE_MODEL} "
-                f"[provider={config.ACTIVE_PROVIDER}]"
-            )
+            try:
+                from insightface.app import FaceAnalysis
 
-            _orig_session = ort.InferenceSession
+                logger.info(
+                    f"Đang tải ArcFace model: {config.INSIGHTFACE_MODEL} "
+                    f"[provider={config.ACTIVE_PROVIDER}]"
+                )
 
-            def _patched_session(model_path, **kwargs):
-                kwargs["providers"] = config.PROVIDERS
-                return _orig_session(model_path, **kwargs)
+                self._app = FaceAnalysis(
+                    name=config.INSIGHTFACE_MODEL,
+                    root=config.MODEL_DIR,
+                    allowed_modules=["detection", "recognition"],
+                    providers=config.PROVIDERS,
+                )
+                self._app.prepare(
+                    ctx_id=config.CTX_ID,
+                    det_size=(config.DET_SIZE, config.DET_SIZE),
+                    det_thresh=config.DET_THRESH,
+                )
 
-            ort.InferenceSession = _patched_session
+                self._recognizer = self._app.models.get("recognition")
+                if self._recognizer is None:
+                    raise RuntimeError("Không tìm thấy recognition model trong InsightFace")
 
-            self._app = FaceAnalysis(
-                name=config.INSIGHTFACE_MODEL,
-                root=config.MODEL_DIR,
-                allowed_modules=["detection", "recognition"],
-            )
-            self._app.prepare(
-                ctx_id=config.CTX_ID,
-                det_size=(config.DET_SIZE, config.DET_SIZE),
-                det_thresh=config.DET_THRESH,
-            )
+                self._initialized = True
+                logger.success(
+                    f"FaceRecognizer sẵn sàng | "
+                    f"embedding_dim=512 | "
+                    f"provider={config.ACTIVE_PROVIDER}"
+                )
 
-            ort.InferenceSession = _orig_session
-
-            self._recognizer = self._app.models.get("recognition")
-            if self._recognizer is None:
-                raise RuntimeError("Không tìm thấy recognition model trong InsightFace")
-
-            self._initialized = True
-            logger.success(
-                f"FaceRecognizer sẵn sàng | "
-                f"embedding_dim=512 | "
-                f"provider={config.ACTIVE_PROVIDER}"
-            )
-
-        except Exception as e:
-            logger.error(f"Không thể khởi tạo FaceRecognizer: {e}")
-            raise
+            except Exception as e:
+                logger.error(f"Không thể khởi tạo FaceRecognizer: {e}")
+                raise
 
     def align_face(self, image: np.ndarray, landmarks: np.ndarray) -> np.ndarray:
         """
@@ -190,7 +184,8 @@ class FaceRecognizer:
             aligned = self.align_face(image, face.landmarks)
 
             # Bước 2: Đưa vào ArcFace — trả về vector shape (1, 512)
-            embedding = self._recognizer.get_feat(aligned)
+            with INFERENCE_LOCK:
+                embedding = self._recognizer.get_feat(aligned)
 
             # Flatten (1, 512) → (512,) — bắt buộc trước khi lưu Qdrant
             embedding = embedding.flatten()
@@ -223,7 +218,8 @@ class FaceRecognizer:
 
         try:
             # app.get() chạy cả SCRFD lẫn ArcFace trong một lần
-            raw_faces = self._app.get(image)
+            with INFERENCE_LOCK:
+                raw_faces = self._app.get(image)
             results = []
 
             for raw_face in raw_faces:

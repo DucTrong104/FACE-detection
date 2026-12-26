@@ -1,0 +1,829 @@
+"""Attendance Kiosk controller sharing the single ResourceContainer."""
+
+import threading
+import time
+from typing import Any, Dict, List, Optional, Union
+
+import numpy as np
+from loguru import logger
+
+from application.resources.resource_container import ResourceContainer
+from application.services.attendance_service import AttendanceService
+from application.services.models import ServiceResult
+from application.services.recognition_service import RecognitionService
+from application.services.system_service import SystemService
+from application.workers.camera_worker import CameraWorker
+from application.workers.kiosk_models import (
+    AttendanceAction,
+    AttendanceFeedback,
+    AttendanceFeedbackStatus,
+    CameraState,
+    CancelReason,
+    KioskFaceItem,
+    KioskSessionState,
+    KioskUIState,
+    LivenessPhase,
+    LivenessSnapshot,
+    PendingConfirmation,
+    PriorityZoneState,
+    RecognitionPacket,
+    WorkerErrorCode,
+    WorkerErrorEvent,
+    bbox_iou,
+)
+from application.workers.kiosk_signals import KioskSignals
+from application.workers.recognition_worker import KioskPriorityZoneSelector, RecognitionWorker
+from core.attendance_session import IntentAttendanceSession, SessionState
+from core.config import config
+from core.liveness import LivenessChallenge
+from core.pipeline import FrameResult, RecognitionStatus
+
+_SESSION_STATE_MAP = {
+    SessionState.IDLE: KioskSessionState.IDLE,
+    SessionState.TRACKING: KioskSessionState.TRACKING,
+    SessionState.PENDING_CONFIRM: KioskSessionState.PENDING_CONFIRM,
+}
+
+_CAMERA_ERROR_CODES = frozenset({
+    WorkerErrorCode.CAMERA_OPEN_FAILED,
+    WorkerErrorCode.CAMERA_DISCONNECTED,
+    WorkerErrorCode.CAMERA_IN_USE,
+})
+
+
+def _coerce_action(action: Union[AttendanceAction, str]) -> Optional[AttendanceAction]:
+    if isinstance(action, AttendanceAction):
+        return action
+    if isinstance(action, str):
+        norm = action.strip().lower()
+        for item in AttendanceAction:
+            if item.value == norm:
+                return item
+    return None
+
+
+class KioskController:
+    """Sole orchestrator between `ui/kiosk/`, `application/workers/`, and `application/services/`.
+
+    Enforces:
+      - Single shared `ResourceContainer` across camera, recognition, and attendance.
+      - Sequence & timestamp staleness rejection.
+      - Priority Zone (40% x 55%) tracking & Liveness Challenge-Response gating.
+      - Intent-based attendance (`CHECK_IN` / `CHECK_OUT`) with Final Confirmation.
+      - Immediate auto-cancellation when face tracking is lost, bbox continuity breaks,
+        or recognized identity changes.
+      - Pure enum/status branching (no Vietnamese strings in business logic).
+    """
+
+    def __init__(
+        self,
+        resources: ResourceContainer,
+        require_liveness: bool = True,
+        max_stale_sec: float = 1.5,
+        min_iou: float = 0.25,
+        liveness_timeout_sec: float = 8.0,
+        grace_frames: int = 3,
+        switch_frames: int = 3,
+        area_ratio: float = 1.25,
+        camera_source: Any = None,
+        auto_reconnect_camera: bool = False,
+        max_camera_read_failures: int = 5,
+        liveness_steps: Optional[int] = None,
+    ):
+        self.resources = resources
+        self.system = SystemService(resources)
+        self.recognition = RecognitionService(resources)
+        self.attendance = AttendanceService(resources)
+
+        self._require_liveness = bool(require_liveness)
+        self._max_stale_sec = float(max_stale_sec)
+        self._liveness_timeout_sec = float(liveness_timeout_sec)
+
+        self.signals = KioskSignals()
+        self.selector = KioskPriorityZoneSelector(
+            grace_frames=grace_frames,
+            switch_frames=switch_frames,
+            area_ratio=area_ratio,
+        )
+        self.session = IntentAttendanceSession(
+            max_stale_sec=max_stale_sec,
+            min_iou=min_iou,
+            require_liveness=require_liveness,
+        )
+        self.liveness = LivenessChallenge(
+            timeout_sec=liveness_timeout_sec,
+            mirrored_input=False,
+            required_steps=config.LIVENESS_STEPS if liveness_steps is None else liveness_steps,
+            real_score_threshold=config.ANTISPOOF_THRESHOLD,
+        )
+
+        self.recognition_worker = RecognitionWorker(
+            self.recognition,
+            on_packet=self.handle_recognition_packet,
+            on_error_event=self._on_worker_error,
+            signals=self.signals,
+            selector=self.selector,
+            liveness=self.liveness,
+            liveness_timeout_sec=liveness_timeout_sec,
+            enable_liveness=self._require_liveness,
+        )
+        self.camera_worker = CameraWorker(
+            self.resources,
+            owner="kiosk",
+            on_raw_frame=self._on_camera_raw_frame,
+            on_error_event=self._on_worker_error,
+            on_state_change=self._on_camera_state_change,
+            signals=self.signals,
+            source=camera_source,
+            auto_reconnect=auto_reconnect_camera,
+            max_consecutive_read_failures=max_camera_read_failures,
+        )
+
+        self._lock = threading.RLock()
+        self._camera_state: CameraState = CameraState.STOPPED
+        self._latest_faces: List[KioskFaceItem] = []
+        self._latest_priority_zone: Optional[PriorityZoneState] = None
+        self._latest_liveness: LivenessSnapshot = LivenessSnapshot(
+            phase=LivenessPhase.INACTIVE,
+            timeout_sec=self._liveness_timeout_sec,
+        )
+        self._pending_confirmation: Optional[PendingConfirmation] = None
+        self._feedback: AttendanceFeedback = AttendanceFeedback()
+        self._camera_error: Optional[WorkerErrorEvent] = None
+        self._backend_error: Optional[WorkerErrorEvent] = None
+        self._last_result_timestamp: Optional[float] = None
+        self._last_sequence_number: int = 0
+        self._fps: float = 0.0
+        self._is_submitting: bool = False
+        self._submit_thread: Optional[threading.Thread] = None
+        self._state_version: int = 0
+
+    # ------------------------------------------------------------------
+    # Properties & State Snapshots
+    # ------------------------------------------------------------------
+
+    @property
+    def is_running(self) -> bool:
+        return self.camera_worker.is_running or self.recognition_worker.is_running
+
+    @property
+    def require_liveness(self) -> bool:
+        return self._require_liveness
+
+    def is_backend_ready(self) -> bool:
+        try:
+            return bool(self.resources.is_initialized)
+        except Exception:
+            return False
+
+    def refresh_backend_status(self, error_detail: Optional[str] = None) -> None:
+        """Cập nhật trạng thái sẵn sàng backend khi ResourceContainer khởi tạo xong trên luồng nền."""
+        changed = False
+        with self._lock:
+            if self.is_backend_ready():
+                if self._backend_error is not None and self._backend_error.code == WorkerErrorCode.BACKEND_NOT_INITIALIZED:
+                    self._backend_error = None
+                    changed = True
+            elif error_detail:
+                self._backend_error = WorkerErrorEvent(
+                    code=WorkerErrorCode.BACKEND_NOT_INITIALIZED,
+                    detail=error_detail,
+                    recoverable=True,
+                    timestamp=time.time(),
+                )
+                changed = True
+            ui_state = self._build_ui_state_locked() if changed else None
+        if ui_state is not None:
+            self._emit_state(ui_state)
+
+    def get_ui_state(self) -> KioskUIState:
+        with self._lock:
+            return self._build_ui_state_locked(bump_version=False)
+
+    def _build_ui_state_locked(self, bump_version: bool = True) -> KioskUIState:
+        if bump_version:
+            self._state_version += 1
+        session_state = _SESSION_STATE_MAP.get(self.session.state, KioskSessionState.IDLE)
+        selected = self.session.selected_face
+        selected_id = selected.employee_id if (selected is not None and selected.status == RecognitionStatus.RECOGNIZED) else None
+        selected_name = selected.full_name if selected_id else None
+        selected_sim = float(selected.similarity) if selected_id else 0.0
+
+        liveness_ready = (
+            not self._require_liveness
+            or (
+                selected_id is not None
+                and self.session.liveness_passed_employee_id == selected_id
+                and self.session.liveness_passed_bbox is not None
+            )
+        )
+        can_intent = (
+            session_state == KioskSessionState.TRACKING
+            and selected_id is not None
+            and liveness_ready
+            and self._backend_error is None
+            and not self._is_submitting
+        )
+        return KioskUIState(
+            camera_state=self._camera_state,
+            session_state=session_state,
+            priority_zone=self._latest_priority_zone,
+            liveness=self._latest_liveness,
+            faces=list(self._latest_faces),
+            selected_employee_id=selected_id,
+            selected_full_name=selected_name,
+            selected_similarity=selected_sim,
+            can_check_in=can_intent,
+            can_check_out=can_intent,
+            pending_confirmation=self._pending_confirmation,
+            feedback=self._feedback,
+            camera_error=self._camera_error,
+            backend_error=self._backend_error,
+            last_result_timestamp=self._last_result_timestamp,
+            last_sequence_number=self._last_sequence_number,
+            fps=self._fps,
+            require_liveness=self._require_liveness,
+            is_submitting=self._is_submitting,
+            state_version=self._state_version,
+        )
+
+    def _emit_state(self, ui_state: KioskUIState) -> None:
+        try:
+            self.signals.state_changed.emit(ui_state)
+        except Exception as exc:
+            logger.warning(f"KioskController state_changed emit error: {exc}")
+
+    # ------------------------------------------------------------------
+    # Worker Lifecycle Management
+    # ------------------------------------------------------------------
+
+    def start_kiosk(self, source: Any = None) -> bool:
+        """Start background recognition and camera workers without blocking UI thread."""
+        with self._lock:
+            self._camera_error = None
+            if not self.is_backend_ready():
+                self._backend_error = WorkerErrorEvent(
+                    code=WorkerErrorCode.BACKEND_NOT_INITIALIZED,
+                    detail="Backend ResourceContainer has not been initialized.",
+                    recoverable=True,
+                    timestamp=time.time(),
+                )
+            else:
+                self._backend_error = None
+            if source is not None:
+                self.camera_worker._source = source
+
+        self.recognition_worker.start()
+        self.camera_worker.start()
+
+        with self._lock:
+            ui_state = self._build_ui_state_locked()
+        self._emit_state(ui_state)
+        return True
+
+    def reconnect_camera(self, timeout: float = 2.0) -> None:
+        """Safely restart the camera worker after a disconnect or open failure."""
+        with self._lock:
+            self._camera_error = None
+        if not self.recognition_worker.is_running:
+            self.recognition_worker.start()
+        self.camera_worker.reconnect(timeout=timeout)
+        with self._lock:
+            ui_state = self._build_ui_state_locked()
+        self._emit_state(ui_state)
+
+    def stop_kiosk(self, timeout: float = 2.0) -> bool:
+        """Stop camera & recognition workers cleanly and wait for thread termination."""
+        cam_ok = self.camera_worker.stop(timeout=timeout)
+        rec_ok = self.recognition_worker.stop(timeout=timeout)
+
+        submit_thread = None
+        with self._lock:
+            submit_thread = self._submit_thread
+        if submit_thread is not None and submit_thread.is_alive():
+            submit_thread.join(timeout=timeout)
+
+        with self._lock:
+            self._camera_state = CameraState.STOPPED
+            self._pending_confirmation = None
+            self.session.cancel()
+            ui_state = self._build_ui_state_locked()
+
+        self._emit_state(ui_state)
+        return bool(cam_ok and rec_ok)
+
+    def shutdown(self, timeout: float = 2.0) -> bool:
+        """Idempotent teardown invoked on window close or app quit."""
+        ok = self.stop_kiosk(timeout=timeout)
+        self.reset_session()
+        return ok
+
+    # ------------------------------------------------------------------
+    # Worker Callbacks & Packet Ingestion
+    # ------------------------------------------------------------------
+
+    def _on_camera_raw_frame(self, frame_bgr: np.ndarray, ts: float, seq: int) -> None:
+        if self.recognition_worker.is_running:
+            self.recognition_worker.submit_frame(frame_bgr, captured_at=ts, sequence_number=seq)
+
+    def _on_camera_state_change(self, new_state: CameraState) -> None:
+        with self._lock:
+            self._camera_state = new_state
+            if new_state == CameraState.RUNNING:
+                self._camera_error = None
+            ui_state = self._build_ui_state_locked()
+        self._emit_state(ui_state)
+
+    def _on_worker_error(self, event: WorkerErrorEvent) -> None:
+        cancelled_reason: Optional[CancelReason] = None
+        feedback_to_emit: Optional[AttendanceFeedback] = None
+
+        with self._lock:
+            if event.code in _CAMERA_ERROR_CODES:
+                self._camera_error = event
+                if self.session.state == SessionState.PENDING_CONFIRM:
+                    cancelled_reason = CancelReason.FACE_LOST
+                    self._cancel_pending_locked(cancelled_reason, event.timestamp or time.time())
+                    feedback_to_emit = self._feedback
+            elif event.code != WorkerErrorCode.NONE:
+                self._backend_error = event
+                if self.session.state == SessionState.PENDING_CONFIRM:
+                    cancelled_reason = CancelReason.SERVICE_ERROR
+                    self._cancel_pending_locked(cancelled_reason, event.timestamp or time.time())
+                    feedback_to_emit = self._feedback
+            ui_state = self._build_ui_state_locked()
+
+        if cancelled_reason is not None:
+            self._emit_cancellation(cancelled_reason, feedback_to_emit)
+        self._emit_state(ui_state)
+
+    def handle_recognition_packet(
+        self,
+        packet: RecognitionPacket,
+        now: Optional[float] = None,
+    ) -> bool:
+        """Consume a RecognitionPacket, enforce freshness, update state machine, and auto-cancel if broken."""
+        cur_time = now if now is not None else time.time()
+        cancelled_reason: Optional[CancelReason] = None
+        feedback_to_emit: Optional[AttendanceFeedback] = None
+
+        with self._lock:
+            # 1. Reject out-of-order / duplicate sequence numbers
+            if packet.sequence_number <= self._last_sequence_number:
+                return False
+
+            # 2. Reject stale capture timestamps
+            age_sec = cur_time - packet.timestamp
+            if age_sec > self._max_stale_sec:
+                self._last_sequence_number = packet.sequence_number
+                if self.session.state == SessionState.PENDING_CONFIRM:
+                    cancelled_reason = CancelReason.STALE_RESULT
+                    self._cancel_pending_locked(cancelled_reason, cur_time)
+                    feedback_to_emit = self._feedback
+                ui_state = self._build_ui_state_locked()
+                # Emit outside lock
+                stale_rejected = True
+            else:
+                stale_rejected = False
+                self._last_sequence_number = packet.sequence_number
+                self._last_result_timestamp = packet.timestamp
+                self._latest_faces = list(packet.faces)
+                self._latest_priority_zone = packet.priority_zone
+                if packet.frame_time_ms > 0.0:
+                    self._fps = min(120.0, 1000.0 / packet.frame_time_ms)
+
+                if packet.error_code != WorkerErrorCode.NONE:
+                    self._backend_error = WorkerErrorEvent(
+                        code=packet.error_code,
+                        detail=packet.error_detail,
+                        recoverable=True,
+                        timestamp=packet.timestamp,
+                    )
+                    if self.session.state == SessionState.PENDING_CONFIRM:
+                        cancelled_reason = CancelReason.SERVICE_ERROR
+                        self._cancel_pending_locked(cancelled_reason, cur_time)
+                        feedback_to_emit = self._feedback
+                    ui_state = self._build_ui_state_locked()
+                else:
+                    self._backend_error = None
+                    was_pending = self.session.state == SessionState.PENDING_CONFIRM
+                    prev_pending_emp = self.session.pending_employee_id
+                    prev_pending_bbox = self.session.pending_bbox
+                    prev_liveness_emp = self.session.liveness_passed_employee_id
+
+                    selected_face = packet.raw_selected_face
+                    grace_holding = bool(
+                        packet.priority_zone is not None and packet.priority_zone.grace_holding
+                    )
+
+                    if grace_holding and not was_pending:
+                        # Transient detector drop during TRACKING: hold state without resetting liveness.
+                        self._latest_liveness = packet.liveness
+                    else:
+                        # Either we have a concrete selection/loss, or we are in PENDING_CONFIRM
+                        # (where any disappearance must auto-cancel confirmation immediately).
+                        effective_face = None if grace_holding else selected_face
+                        self.session.update_tracking(effective_face, result_timestamp=packet.timestamp)
+
+                        if effective_face is None:
+                            self._latest_liveness = LivenessSnapshot(
+                                phase=LivenessPhase.INACTIVE,
+                                timeout_sec=self._liveness_timeout_sec,
+                            )
+                            if not grace_holding:
+                                self.recognition_worker.reset_liveness()
+                        elif not self._require_liveness:
+                            self._latest_liveness = LivenessSnapshot(
+                                phase=LivenessPhase.PASSED,
+                                employee_id=effective_face.employee_id,
+                                timeout_sec=self._liveness_timeout_sec,
+                                passed=True,
+                            )
+                        else:
+                            # Detect bbox discontinuity on previously passed liveness
+                            continuity_broken = (
+                                prev_liveness_emp is not None
+                                and prev_liveness_emp == effective_face.employee_id
+                                and self.session.liveness_passed_employee_id is None
+                            )
+                            if continuity_broken:
+                                self.recognition_worker.reset_liveness()
+                                self._latest_liveness = LivenessSnapshot(
+                                    phase=LivenessPhase.INACTIVE,
+                                    employee_id=effective_face.employee_id,
+                                    timeout_sec=self._liveness_timeout_sec,
+                                    passed=False,
+                                )
+                            elif (
+                                packet.liveness.passed
+                                and packet.liveness.employee_id == effective_face.employee_id
+                            ):
+                                if self.session.liveness_passed_employee_id != effective_face.employee_id:
+                                    self.session.set_liveness_passed(
+                                        effective_face.employee_id,
+                                        effective_face.detected_face.bbox,
+                                    )
+                                self._latest_liveness = packet.liveness
+                            else:
+                                self.session.set_liveness_passed(None)
+                                self._latest_liveness = packet.liveness
+
+                        if was_pending and self.session.state != SessionState.PENDING_CONFIRM:
+                            if effective_face is None:
+                                cancelled_reason = CancelReason.FACE_LOST
+                            elif effective_face.employee_id != prev_pending_emp:
+                                cancelled_reason = CancelReason.IDENTITY_CHANGED
+                            elif (
+                                prev_pending_bbox is not None
+                                and bbox_iou(prev_pending_bbox, effective_face.detected_face.bbox)
+                                < self.session.min_iou
+                            ):
+                                cancelled_reason = CancelReason.BBOX_DISCONTINUITY
+                            else:
+                                cancelled_reason = CancelReason.LIVENESS_LOST
+                            self._pending_confirmation = None
+                            self._feedback = AttendanceFeedback(
+                                status=AttendanceFeedbackStatus.CANCELLED,
+                                cancel_reason=cancelled_reason,
+                                created_at=cur_time,
+                            )
+                            feedback_to_emit = self._feedback
+
+                    ui_state = self._build_ui_state_locked()
+
+        if cancelled_reason is not None:
+            self._emit_cancellation(cancelled_reason, feedback_to_emit)
+        self._emit_state(ui_state)
+        return not stale_rejected
+
+    def _cancel_pending_locked(self, reason: CancelReason, now: float) -> None:
+        self.session.cancel()
+        self._pending_confirmation = None
+        self._feedback = AttendanceFeedback(
+            status=AttendanceFeedbackStatus.CANCELLED,
+            cancel_reason=reason,
+            created_at=now,
+        )
+
+    def _emit_cancellation(
+        self,
+        reason: CancelReason,
+        feedback: Optional[AttendanceFeedback],
+    ) -> None:
+        try:
+            self.signals.confirmation_cancelled.emit(reason)
+        except Exception as exc:
+            logger.warning(f"KioskController confirmation_cancelled emit error: {exc}")
+        if feedback is not None:
+            try:
+                self.signals.attendance_completed.emit(feedback)
+            except Exception as exc:
+                logger.warning(f"KioskController attendance_completed emit error: {exc}")
+
+    # ------------------------------------------------------------------
+    # Intent-Based Attendance Actions
+    # ------------------------------------------------------------------
+
+    def request_attendance_intent(
+        self,
+        action: Union[AttendanceAction, str],
+        now: Optional[float] = None,
+    ) -> bool:
+        """Transition TRACKING -> PENDING_CONFIRM for explicit CHECK_IN / CHECK_OUT user intent."""
+        action_enum = _coerce_action(action)
+        if action_enum is None:
+            return False
+
+        cur_time = now if now is not None else time.time()
+        pending_to_emit: Optional[PendingConfirmation] = None
+
+        with self._lock:
+            if self._is_submitting or self._backend_error is not None:
+                return False
+            if self.session.state != SessionState.TRACKING:
+                return False
+            selected = self.session.selected_face
+            if (
+                selected is None
+                or selected.status != RecognitionStatus.RECOGNIZED
+                or not selected.employee_id
+            ):
+                return False
+            if (
+                self.session.last_result_time is None
+                or (cur_time - self.session.last_result_time) > self._max_stale_sec
+            ):
+                return False
+
+            if self._require_liveness:
+                liveness_valid = (
+                    self.session.liveness_passed_employee_id == selected.employee_id
+                    and self.session.liveness_passed_bbox is not None
+                    and bbox_iou(self.session.liveness_passed_bbox, selected.detected_face.bbox)
+                    >= self.session.min_iou
+                )
+                if not liveness_valid:
+                    return False
+
+            if not self.session.request_intent(action_enum.value):
+                return False
+
+            pending_to_emit = PendingConfirmation(
+                employee_id=selected.employee_id,
+                full_name=selected.full_name or "",
+                action=action_enum,
+                similarity=float(selected.similarity),
+                requested_at=cur_time,
+            )
+            self._pending_confirmation = pending_to_emit
+            ui_state = self._build_ui_state_locked()
+
+        try:
+            self.signals.confirmation_required.emit(pending_to_emit)
+        except Exception as exc:
+            logger.warning(f"KioskController confirmation_required emit error: {exc}")
+        self._emit_state(ui_state)
+        return True
+
+    def cancel_pending_confirmation(
+        self,
+        reason: CancelReason = CancelReason.USER_CANCELLED,
+        now: Optional[float] = None,
+    ) -> bool:
+        """Cancel an active pending confirmation without recording attendance."""
+        cur_time = now if now is not None else time.time()
+        with self._lock:
+            if self.session.state != SessionState.PENDING_CONFIRM and self._pending_confirmation is None:
+                return False
+            self._cancel_pending_locked(reason, cur_time)
+            feedback = self._feedback
+            ui_state = self._build_ui_state_locked()
+
+        self._emit_cancellation(reason, feedback)
+        self._emit_state(ui_state)
+        return True
+
+    def confirm_attendance(
+        self,
+        now: Optional[float] = None,
+    ) -> ServiceResult[Dict[str, Any]]:
+        """Revalidate identity, bbox continuity, liveness, and freshness, then record via AttendanceService."""
+        cur_time = now if now is not None else time.time()
+        cancelled_reason: Optional[CancelReason] = None
+
+        with self._lock:
+            if (
+                self.session.state != SessionState.PENDING_CONFIRM
+                or self._pending_confirmation is None
+                or self._is_submitting
+            ):
+                return ServiceResult.failure(
+                    "INVALID_STATE",
+                    "No pending attendance confirmation to commit.",
+                )
+
+            pending = self._pending_confirmation
+            selected = self.session.selected_face
+
+            if (
+                selected is None
+                or selected.status != RecognitionStatus.RECOGNIZED
+                or not selected.employee_id
+            ):
+                cancelled_reason = CancelReason.FACE_LOST
+            elif selected.employee_id != pending.employee_id:
+                cancelled_reason = CancelReason.IDENTITY_CHANGED
+            elif (
+                self.session.pending_bbox is None
+                or bbox_iou(self.session.pending_bbox, selected.detected_face.bbox) < self.session.min_iou
+            ):
+                cancelled_reason = CancelReason.BBOX_DISCONTINUITY
+            elif self._require_liveness and not (
+                self.session.liveness_passed_employee_id == pending.employee_id
+                and self.session.liveness_passed_bbox is not None
+                and bbox_iou(self.session.liveness_passed_bbox, selected.detected_face.bbox)
+                >= self.session.min_iou
+            ):
+                cancelled_reason = CancelReason.LIVENESS_LOST
+            elif (
+                self.session.last_result_time is None
+                or (cur_time - self.session.last_result_time) > self._max_stale_sec
+            ):
+                cancelled_reason = CancelReason.STALE_RESULT
+
+            if cancelled_reason is not None:
+                self._cancel_pending_locked(cancelled_reason, cur_time)
+                cancel_feedback = self._feedback
+                cancel_ui_state = self._build_ui_state_locked()
+            else:
+                cancel_feedback = None
+                cancel_ui_state = None
+
+                # Atomically clear pending confirmation before calling AttendanceService to block duplicates
+                action_enum = pending.action
+                emp_id = pending.employee_id
+                full_name = pending.full_name
+                verified_face = selected
+                self.session.cancel()
+                self._pending_confirmation = None
+                self._is_submitting = True
+                submitting_state = self._build_ui_state_locked()
+
+        if cancelled_reason is not None:
+            self._emit_cancellation(cancelled_reason, cancel_feedback)
+            if cancel_ui_state is not None:
+                self._emit_state(cancel_ui_state)
+            return ServiceResult.failure(
+                cancelled_reason.value.upper(),
+                "Pending attendance confirmation was cancelled due to failed revalidation.",
+            )
+
+        self._emit_state(submitting_state)
+
+        try:
+            if action_enum == AttendanceAction.CHECK_IN:
+                res = self.attendance.check_in(
+                    employee_id=emp_id,
+                    full_name=full_name,
+                    verified_recognition=verified_face,
+                )
+            else:
+                res = self.attendance.check_out(
+                    employee_id=emp_id,
+                    full_name=full_name,
+                    verified_recognition=verified_face,
+                )
+        except Exception as exc:
+            logger.exception(f"AttendanceService failed during confirm_attendance for emp={emp_id}: {exc}")
+            res = ServiceResult.failure("DATABASE_ERROR", f"Database error: {exc}")
+
+        with self._lock:
+            self._is_submitting = False
+            data = res.data if isinstance(res.data, dict) else {}
+            if res.ok:
+                time_val = (
+                    data.get("check_in_vn")
+                    if action_enum == AttendanceAction.CHECK_IN
+                    else data.get("check_out_vn")
+                ) or ""
+                date_val = data.get("date") or ""
+                timestamp_str = f"{date_val} {time_val}".strip()
+                feedback = AttendanceFeedback(
+                    status=AttendanceFeedbackStatus.SUCCESS,
+                    action=action_enum,
+                    employee_id=emp_id,
+                    full_name=full_name,
+                    timestamp_str=timestamp_str,
+                    work_duration=str(data.get("work_duration") or ""),
+                    error_code=None,
+                    message=res.message,
+                    cancel_reason=CancelReason.NONE,
+                    created_at=cur_time,
+                )
+                # Require fresh liveness for the next attendance action
+                self.session.set_liveness_passed(None)
+                self.recognition_worker.reset_liveness()
+                self._latest_liveness = LivenessSnapshot(
+                    phase=LivenessPhase.INACTIVE,
+                    timeout_sec=self._liveness_timeout_sec,
+                )
+            else:
+                fb_status = (
+                    AttendanceFeedbackStatus.ERROR
+                    if res.error_code == "DATABASE_ERROR"
+                    else AttendanceFeedbackStatus.REJECTED
+                )
+                feedback = AttendanceFeedback(
+                    status=fb_status,
+                    action=action_enum,
+                    employee_id=emp_id,
+                    full_name=full_name,
+                    error_code=res.error_code,
+                    message=res.message,
+                    cancel_reason=CancelReason.NONE,
+                    created_at=cur_time,
+                )
+            self._feedback = feedback
+            ui_state = self._build_ui_state_locked()
+
+        try:
+            self.signals.attendance_completed.emit(feedback)
+        except Exception as exc:
+            logger.warning(f"KioskController attendance_completed emit error: {exc}")
+        self._emit_state(ui_state)
+        return res
+
+    def confirm_attendance_async(self) -> bool:
+        """Dispatch `confirm_attendance()` on a short-lived background thread to keep UI non-blocking."""
+        with self._lock:
+            if (
+                self.session.state != SessionState.PENDING_CONFIRM
+                or self._pending_confirmation is None
+                or self._is_submitting
+            ):
+                return False
+            if self._submit_thread is not None and self._submit_thread.is_alive():
+                return False
+
+            def _task() -> None:
+                self.confirm_attendance()
+
+            t = threading.Thread(target=_task, daemon=True, name="KioskAttendanceSubmit")
+            self._submit_thread = t
+            t.start()
+            return True
+
+    def clear_feedback(self) -> None:
+        """Clear transient attendance feedback banner."""
+        with self._lock:
+            self._feedback = AttendanceFeedback()
+            ui_state = self._build_ui_state_locked()
+        self._emit_state(ui_state)
+
+    # ------------------------------------------------------------------
+    # Backward-Compatible Phase 0/1 Helpers
+    # ------------------------------------------------------------------
+
+    def process_frame(
+        self,
+        frame_bgr: np.ndarray,
+        captured_at: Optional[float] = None,
+    ) -> ServiceResult[FrameResult]:
+        return self.recognition.recognize_frame(frame_bgr, captured_at=captured_at)
+
+    def submit_verified_attendance(
+        self,
+        action_mode: str = "auto",
+    ) -> ServiceResult[Dict[str, Any]]:
+        selected = self.session.selected_face
+        if selected is None or selected.status != RecognitionStatus.RECOGNIZED or not selected.employee_id:
+            return ServiceResult.failure(
+                "NO_VALID_RECOGNITION",
+                "No valid recognized employee selected for attendance.",
+            )
+        return self.attendance.record_attendance(
+            employee_id=selected.employee_id,
+            full_name=selected.full_name or "",
+            action_mode=action_mode,
+            verified_recognition=selected,
+        )
+
+    def reset_session(self) -> None:
+        with self._lock:
+            self.recognition_worker.reset_tracking()
+            self.session.set_liveness_passed(None)
+            self.session.cancel()
+            self.session.selected_face = None
+            self.session.last_result_time = None
+            self.session.state = SessionState.IDLE
+            self._latest_faces = []
+            self._latest_priority_zone = None
+            self._latest_liveness = LivenessSnapshot(
+                phase=LivenessPhase.INACTIVE,
+                timeout_sec=self._liveness_timeout_sec,
+            )
+            self._pending_confirmation = None
+            self._feedback = AttendanceFeedback()
+            self._is_submitting = False
+            ui_state = self._build_ui_state_locked()
+        self._emit_state(ui_state)

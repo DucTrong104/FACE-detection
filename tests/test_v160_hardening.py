@@ -53,7 +53,7 @@ class TestEvaluatorEmbeddingAttr(unittest.TestCase):
         fe.embedding = _unit(1)
         recognizer.extract_embedding.return_value = fe
 
-        with patch("evaluation.evaluate_recognition.cv2.imread", return_value=np.zeros((50, 50, 3), np.uint8)):
+        with patch("evaluation.evaluate_recognition.FaceDetector.preprocess_image", return_value=np.zeros((50, 50, 3), np.uint8)):
             embs, stats = extract_dataset_embeddings({"p1": [Path("a.jpg"), Path("b.jpg")]}, detector, recognizer)
 
         self.assertEqual(stats["valid_embeddings"], 2)

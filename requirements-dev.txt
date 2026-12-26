@@ -1,0 +1,4 @@
+# -*- coding: utf-8 -*-
+# Development & testing dependencies (includes Desktop UI + backend)
+-r requirements-ui.txt
+pytest>=8.0.0

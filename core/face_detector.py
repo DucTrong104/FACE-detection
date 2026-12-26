@@ -9,6 +9,7 @@ SCRFD trả về:
 Landmarks này sẽ được dùng để căn chỉnh khuôn mặt trước khi đưa vào ArcFace.
 """
 
+import threading
 import cv2
 import numpy as np
 from dataclasses import dataclass, field
@@ -16,6 +17,15 @@ from typing import List, Optional, Tuple
 from loguru import logger
 
 from core.config import config
+
+_ORT_INIT_LOCK = threading.Lock()
+# Chỉ một luồng chạy model tại một thời điểm (session DirectML không an toàn khi gọi song song).
+# Khóa giữ theo từng lần suy luận, nên kiosk vẫn chạy xen kẽ khi Admin đang đăng ký nhiều ảnh.
+INFERENCE_LOCK = threading.RLock()
+
+
+class FaceDetectionError(RuntimeError):
+    """Model phát hiện khuôn mặt bị lỗi (khác với việc ảnh không có khuôn mặt)."""
 
 
 @dataclass
@@ -66,62 +76,53 @@ class FaceDetector:
         """
         Khởi tạo InsightFace FaceAnalysis với provider tốt nhất có sẵn.
         Provider được tự động resolve: DirectML (AMD) > CUDA (NVIDIA) > CPU.
-        InsightFace không nhận providers trực tiếp — override qua
-        monkey-patch session options trước khi load model.
+        Truyền `providers` trực tiếp qua API chính thức của FaceAnalysis
+        và đồng bộ hóa bằng `_ORT_INIT_LOCK` (không monkey-patch toàn cục).
         """
         if self._initialized:
             return
 
-        try:
-            from insightface.app import FaceAnalysis
-            import onnxruntime as ort
+        with _ORT_INIT_LOCK:
+            if self._initialized:
+                return
 
-            logger.info(
-                f"Đang tải model: {config.INSIGHTFACE_MODEL} "
-                f"[provider={config.ACTIVE_PROVIDER}]"
-            )
+            try:
+                from insightface.app import FaceAnalysis
 
-            # Monkey-patch InferenceSession để inject providers
-            # InsightFace gọi ort.InferenceSession(path, providers=...)
-            # Ta wrap lại để đảm bảo đúng provider
-            _orig_session = ort.InferenceSession
+                logger.info(
+                    f"Đang tải model: {config.INSIGHTFACE_MODEL} "
+                    f"[provider={config.ACTIVE_PROVIDER}]"
+                )
 
-            def _patched_session(model_path, **kwargs):
-                kwargs["providers"] = config.PROVIDERS
-                return _orig_session(model_path, **kwargs)
+                self._app = FaceAnalysis(
+                    name=config.INSIGHTFACE_MODEL,
+                    root=config.MODEL_DIR,
+                    allowed_modules=["detection"],
+                    providers=config.PROVIDERS,
+                )
+                self._app.prepare(
+                    ctx_id=config.CTX_ID,
+                    det_size=(config.DET_SIZE, config.DET_SIZE),
+                    det_thresh=config.DET_THRESH,
+                )
 
-            ort.InferenceSession = _patched_session
+                self._initialized = True
+                logger.success(
+                    f"FaceDetector sẵn sàng | "
+                    f"model={config.INSIGHTFACE_MODEL} | "
+                    f"det_size={config.DET_SIZE} | "
+                    f"provider={config.ACTIVE_PROVIDER}"
+                )
 
-            self._app = FaceAnalysis(
-                name=config.INSIGHTFACE_MODEL,
-                root=config.MODEL_DIR,
-                allowed_modules=["detection"],
-            )
-            self._app.prepare(
-                ctx_id=config.CTX_ID,
-                det_size=(config.DET_SIZE, config.DET_SIZE),
-                det_thresh=config.DET_THRESH,
-            )
-
-            # Restore sau khi load xong
-            ort.InferenceSession = _orig_session
-
-            self._initialized = True
-            logger.success(
-                f"FaceDetector sẵn sàng | "
-                f"model={config.INSIGHTFACE_MODEL} | "
-                f"det_size={config.DET_SIZE} | "
-                f"provider={config.ACTIVE_PROVIDER}"
-            )
-
-        except Exception as e:
-            logger.error(f"Không thể khởi tạo FaceDetector: {e}")
-            raise
+            except Exception as e:
+                logger.error(f"Không thể khởi tạo FaceDetector: {e}")
+                raise
 
     def detect(
         self,
         image: np.ndarray,
         min_face_size: int = 30,
+        raise_on_error: bool = False,
     ) -> List[DetectedFace]:
         """
         Phát hiện tất cả khuôn mặt trong ảnh.
@@ -129,6 +130,7 @@ class FaceDetector:
         Args:
             image: Ảnh BGR (đọc bằng OpenCV) hoặc RGB.
             min_face_size: Bỏ qua khuôn mặt nhỏ hơn min_face_size pixel.
+            raise_on_error: Ném FaceDetectionError khi model lỗi thay vì trả về danh sách rỗng.
 
         Returns:
             Danh sách DetectedFace, sắp xếp theo diện tích giảm dần
@@ -143,7 +145,8 @@ class FaceDetector:
 
         try:
             # InsightFace nhận ảnh BGR (chuẩn OpenCV)
-            raw_faces = self._app.get(image)
+            with INFERENCE_LOCK:
+                raw_faces = self._app.get(image)
 
             results: List[DetectedFace] = []
 
@@ -185,6 +188,8 @@ class FaceDetector:
 
         except Exception as e:
             logger.error(f"Lỗi khi phát hiện khuôn mặt: {e}")
+            if raise_on_error:
+                raise FaceDetectionError(f"Model phát hiện khuôn mặt bị lỗi: {e}") from e
             return []
 
     def detect_largest(self, image: np.ndarray) -> Optional[DetectedFace]:
@@ -250,7 +255,12 @@ class FaceDetector:
         """
         Đọc ảnh từ file, trả về numpy array BGR.
         """
-        img = cv2.imread(image_path)
+        try:
+            # cv2.imread không đọc được đường dẫn có dấu tiếng Việt trên Windows
+            raw = np.fromfile(image_path, dtype=np.uint8)
+            img = cv2.imdecode(raw, cv2.IMREAD_COLOR) if raw.size else None
+        except OSError:
+            img = None
         if img is None:
             logger.error(f"Không đọc được ảnh: {image_path}")
             return None

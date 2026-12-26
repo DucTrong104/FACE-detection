@@ -25,10 +25,13 @@ import csv
 import math
 import sqlite3
 import os
+import unicodedata
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 from loguru import logger
+
+from core.config import config
 
 # GMT+7
 TZ_VN = timezone(timedelta(hours=7))
@@ -37,14 +40,11 @@ TZ_VN = timezone(timedelta(hours=7))
 COOLDOWN_SEC = 300
 MIN_INTERVAL_SEC = COOLDOWN_SEC
 
-# Giới hạn tối đa cho một ca làm việc qua đêm (16 giờ = 57,600 giây)
-OVERNIGHT_SHIFT_MAX_SEC = 16 * 3600
+# Giới hạn tối đa cho một ca làm việc qua đêm; quá mức này là quên check-out
+OVERNIGHT_SHIFT_MAX_SEC = int(config.MAX_SHIFT_HOURS * 3600)
 
-# Đường dẫn mặc định
-_DEFAULT_DB = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "..", "data", "attendance.db"
-)
+# Đường dẫn mặc định (quản lý tập trung qua config.SQLITE_DB_PATH)
+_DEFAULT_DB = config.SQLITE_DB_PATH
 
 
 def _now_utc() -> datetime:
@@ -71,6 +71,25 @@ def _parse_db_time(time_str: str, date_str: str) -> datetime:
             dt = dt.replace(tzinfo=timezone.utc)
         return _to_vn(dt)
     return datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=TZ_VN)
+
+
+def _fold_vn(text: str) -> str:
+    """Bỏ dấu tiếng Việt và viết thường: 'Đức' → 'duc'."""
+    decomposed = unicodedata.normalize("NFD", text.lower())
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).replace("đ", "d")
+
+
+def _vn_contains(text: Optional[str], keyword: str) -> int:
+    """
+    So khớp chuỗi con không phân biệt hoa/thường cho tiếng Việt (LOWER của SQLite chỉ xử lý ASCII).
+    Từ khóa không dấu khớp cả chữ có dấu; từ khóa có dấu phải khớp đúng dấu.
+    """
+    if not text:
+        return 0
+    kw = unicodedata.normalize("NFC", keyword).lower()
+    if kw in unicodedata.normalize("NFC", text).lower():
+        return 1
+    return int(_fold_vn(kw) == kw and kw in _fold_vn(text))
 
 
 def _fmt_duration(seconds: int) -> str:
@@ -111,7 +130,11 @@ class AttendanceDB:
     # ------------------------------------------------------------------
 
     def _init_db(self):
-        """Tạo bảng nếu chưa tồn tại và nâng cấp index an toàn cho nhiều phiên/ngày."""
+        """Tạo bảng nếu chưa tồn tại, bật WAL mode một lần và nâng cấp index an toàn."""
+        # Bật WAL mode ở cấp DB header (chỉ cần cấu hình một lần lúc khởi tạo, ngoài transaction ghi)
+        with closing(self._conn()) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+
         with self._transaction() as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS attendance (
@@ -148,6 +171,7 @@ class AttendanceDB:
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
+        conn.create_function("vn_contains", 2, _vn_contains, deterministic=True)
         return conn
 
     @contextmanager
@@ -418,8 +442,8 @@ class AttendanceDB:
             clauses.append("date <= ?")
             params.append(end_date.strip())
         if search and search.strip():
-            kw = f"%{search.strip().lower()}%"
-            clauses.append("(LOWER(employee_id) LIKE ? OR LOWER(full_name) LIKE ?)")
+            kw = search.strip()
+            clauses.append("(vn_contains(employee_id, ?) OR vn_contains(full_name, ?))")
             params.extend([kw, kw])
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where_sql, params
@@ -465,7 +489,10 @@ class AttendanceDB:
             return []
 
     def get_dashboard_stats(self, target_date: Optional[str] = None) -> Dict[str, Any]:
-        """Thống kê số lượng check-in, chưa check-out, đã check-out cho một ngày."""
+        """
+        Thống kê một ngày. `checked_in`/`checked_out` đếm theo phiên (một người có thể có nhiều phiên),
+        `employees_present` đếm số nhân viên khác nhau.
+        """
         day = target_date or _today_vn()
         records = self._query_date(day)
         checked_in = len(records)
@@ -476,6 +503,7 @@ class AttendanceDB:
             "checked_in": checked_in,
             "not_checked_out": not_checked_out,
             "checked_out": checked_out,
+            "employees_present": len({r["employee_id"] for r in records}),
         }
 
     def export_csv(self, records: List[Dict], output_path: str) -> bool:

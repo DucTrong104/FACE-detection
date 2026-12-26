@@ -1,0 +1,124 @@
+name: OLPAI CI
+
+on:
+  push:
+    branches: [ main, "release/**", "feat/**", "feature/**" ]
+  pull_request:
+
+# [ADD] Nguyên tắc đặc quyền tối thiểu (least privilege) cho GITHUB_TOKEN trên CI.
+permissions:
+  contents: read
+
+# [ADD] Tự động hủy lượt chạy CI cũ trên cùng PR/nhánh khi có commit mới đẩy lên,
+# giúp tiết kiệm phút chạy GitHub Actions và trả kết quả nhanh hơn.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Unit, UI Offscreen & Hygiene Checks
+    runs-on: ubuntu-latest
+    # [ADD] Chặn treo runner 6 tiếng nếu Qt event loop hoặc worker thread bị deadlock.
+    timeout-minutes: 15
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # [ADD] Kiểm tra vệ sinh bảo mật repo & cú pháp Docker Compose ngay đầu pipeline (<2s):
+      #   1. Chặn commit nhầm file nhạy cảm/sinh trắc học (.env thật, SQLite DB, ONNX, data/, qdrant_storage/).
+      #   2. Kiểm tra deployment/docker-compose.yml hợp lệ.
+      - name: Repo hygiene & Docker Compose config check
+        run: |
+          leaked="$(git ls-files | grep -E '(^\.env$|^data/|^qdrant_storage/|\.(db|sqlite|sqlite3|onnx)$)' || true)"
+          if [ -n "$leaked" ]; then
+            echo "::error::Phát hiện tệp dữ liệu nhạy cảm/runtime bị theo dõi bởi Git:"
+            echo "$leaked"
+            exit 1
+          fi
+          test -f .env.example
+          docker compose -f deployment/docker-compose.yml config --quiet
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          # [ADD] Khóa cache pip theo toàn bộ nhóm file requirements*.txt.
+          cache-dependency-path: "requirements*.txt"
+
+      - name: Install Linux Qt & OpenCV headless system libraries
+        run: |
+          sudo apt-get update
+          # [FIX] Bổ sung libfontconfig1 để PySide6 offscreen nạp font ổn định trên Ubuntu runner.
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 libglib2.0-0 libegl1 libxkbcommon0 libdbus-1-3 libfontconfig1
+
+      - name: Install dependencies (headless backend + PySide6 + pytest, no duplicate OpenCV)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-docker.txt
+          pip install "PySide6>=6.10.0" "pytest>=8.0.0"
+
+      - name: Compile & environment check
+        run: |
+          # [FIX] Bổ sung evaluation và start.py (trước đây bị bỏ sót khỏi compileall).
+          python -m compileall -q core scripts application ui evaluation tests start.py
+          python start.py --check
+
+      - name: Run offline unit, worker, failure-mode & UI tests
+        run: |
+          # [FIX] Đồng nhất dùng pytest thay cho unittest discover, tách riêng bài test Qdrant server
+          # sang job qdrant-integration và in top 10 bài test chậm nhất (--durations=10).
+          python -B -m pytest tests --ignore=tests/test_qdrant_server_integration.py -v --durations=10
+
+  qdrant-integration:
+    name: Qdrant Server (v1.20.1) Integration
+    runs-on: ubuntu-latest
+    # [ADD] Giới hạn thời gian chạy tối đa, tránh treo job khi service container lỗi.
+    timeout-minutes: 15
+    services:
+      qdrant:
+        # Ghim cùng phiên bản với deployment/docker-compose.yml
+        image: qdrant/qdrant:v1.20.1
+        ports:
+          - 6333:6333
+    env:
+      PYTHONUNBUFFERED: "1"
+      QDRANT_TEST_HOST: "127.0.0.1"
+      QDRANT_TEST_PORT: "6333"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements*.txt"
+
+      - name: Install headless backend dependencies and pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-docker.txt
+          pip install "pytest>=8.0.0"
+
+      - name: Wait for Qdrant readiness
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:6333/readyz; then echo " Qdrant ready"; exit 0; fi
+            sleep 2
+          done
+          echo "::error::Qdrant did not become ready in time"; exit 1
+
+      - name: Run Qdrant server integration tests (fail instead of skip)
+        env:
+          QDRANT_TEST_REQUIRED: "1"
+        run: |
+          python -B -m pytest tests/test_qdrant_server_integration.py -v

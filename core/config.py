@@ -2,8 +2,12 @@
 Quản lý cấu hình toàn bộ hệ thống từ file .env
 """
 
+import ntpath
 import os
+import sys
+import tempfile
 from pathlib import Path
+from typing import Dict, Mapping, Optional
 
 import onnxruntime as ort
 from dotenv import load_dotenv
@@ -22,6 +26,88 @@ def _project_path(value: str) -> str:
     """
     p = Path(value)
     return str(p if p.is_absolute() else (BASE_DIR / p).resolve())
+
+
+def _resolve_with_base(env_value: str, default_path: Path) -> str:
+    if env_value and env_value.strip():
+        return _project_path(env_value.strip())
+    return str(default_path.resolve())
+
+
+def resolve_data_dir(
+    env: Optional[Mapping[str, str]] = None,
+    is_frozen: Optional[bool] = None,
+    platform_name: Optional[str] = None,
+    docker_env_exists: Optional[bool] = None,
+) -> Path:
+    """
+    Xác định thư mục dữ liệu có thể ghi (DATA_DIR) theo thứ tự ưu tiên:
+      1. OLPAI_DATA_DIR (hoặc DATA_DIR để tương thích ngược)
+      2. Windows packaged mode (sys.frozen): %LOCALAPPDATA%\\OLPAI
+      3. Docker mode (OLPAI_ENV=docker hoặc /.dockerenv): /app/data
+      4. Development mode: <BASE_DIR>/data
+    """
+    env_map = os.environ if env is None else env
+    frozen = getattr(sys, "frozen", False) if is_frozen is None else is_frozen
+    plat = os.name if platform_name is None else platform_name
+    in_docker = Path("/.dockerenv").exists() if docker_env_exists is None else docker_env_exists
+
+    explicit = (env_map.get("OLPAI_DATA_DIR") or env_map.get("DATA_DIR") or "").strip()
+    if explicit:
+        p = Path(explicit)
+        is_abs = p.is_absolute() or (plat == "nt" and ntpath.isabs(explicit))
+        return p if is_abs else (BASE_DIR / p).resolve()
+
+    if frozen and plat == "nt":
+        local_app = (env_map.get("LOCALAPPDATA") or "").strip()
+        if local_app:
+            return Path(local_app) / "OLPAI"
+
+    if (env_map.get("OLPAI_ENV") or "").strip().lower() == "docker" or in_docker:
+        return Path("/app/data")
+
+    return (BASE_DIR / "data").resolve()
+
+
+def _is_isolated_data_mode(env: Optional[Mapping[str, str]] = None) -> bool:
+    env_map = os.environ if env is None else env
+    return bool(
+        (env_map.get("OLPAI_DATA_DIR") or "").strip()
+        or getattr(sys, "frozen", False)
+        or (env_map.get("OLPAI_ENV") or "").strip().lower() == "docker"
+        or Path("/.dockerenv").exists()
+    )
+
+
+def ensure_dir_writable(path: Path) -> None:
+    """Tạo thư mục nếu chưa có và kiểm tra quyền ghi mà không xóa dữ liệu cũ."""
+    path.mkdir(parents=True, exist_ok=True)
+    fd, probe_path = tempfile.mkstemp(prefix=".olpai_write_test_", dir=str(path))
+    try:
+        os.write(fd, b"ok")
+    finally:
+        os.close(fd)
+        try:
+            os.remove(probe_path)
+        except OSError:
+            pass
+
+
+def ensure_writable_data_dirs(cfg: Optional["Config"] = None) -> Dict[str, str]:
+    """Kiểm tra quyền ghi các thư mục dữ liệu khi khởi động (không chạm dữ liệu hiện có)."""
+    target = config if cfg is None else cfg
+    dirs = {
+        "data_dir": Path(target.DATA_DIR),
+        "sqlite_dir": Path(target.SQLITE_DB_PATH).parent,
+        "backups_dir": Path(target.BACKUPS_DIR),
+        "logs_dir": Path(target.LOGS_DIR),
+        "config_dir": Path(target.CONFIG_DIR),
+    }
+    if target.QDRANT_MODE.lower() == "local":
+        dirs["qdrant_local_path"] = Path(target.QDRANT_LOCAL_PATH)
+    for p in dirs.values():
+        ensure_dir_writable(p)
+    return {k: str(v) for k, v in dirs.items()}
 
 
 def _resolve_providers() -> list:
@@ -70,23 +156,37 @@ def _ctx_id_from_providers(providers: list) -> int:
 
 
 class Config:
+    # --- Thư mục dữ liệu / log / cấu hình (quản lý tập trung qua OLPAI_DATA_DIR) ---
+    _DATA_PATH: Path        = resolve_data_dir()
+    _ISOLATED_DATA: bool    = _is_isolated_data_mode()
+    DATA_DIR: str           = str(_DATA_PATH)
+    SQLITE_DB_PATH: str     = _resolve_with_base(os.getenv("SQLITE_DB_PATH", ""), _DATA_PATH / "attendance.db")
+    BACKUPS_DIR: str        = _resolve_with_base(os.getenv("BACKUPS_DIR", ""), _DATA_PATH / "backups")
+    CONFIG_DIR: str         = _resolve_with_base(os.getenv("CONFIG_DIR", ""), _DATA_PATH / "config")
+    LOGS_DIR: str           = _resolve_with_base(
+        os.getenv("LOGS_DIR", ""),
+        (_DATA_PATH / "logs") if _ISOLATED_DATA else (BASE_DIR / "logs"),
+    )
+
     # --- Qdrant ---
     QDRANT_HOST: str        = os.getenv("QDRANT_HOST", "localhost")
     QDRANT_PORT: int        = int(os.getenv("QDRANT_PORT", 6333))
+    QDRANT_URL: str         = os.getenv("QDRANT_URL", "").strip()
+    QDRANT_API_KEY: Optional[str] = os.getenv("QDRANT_API_KEY", "").strip() or None
+    QDRANT_TIMEOUT: float   = float(os.getenv("QDRANT_TIMEOUT", 10.0))
     QDRANT_COLLECTION: str  = os.getenv("QDRANT_COLLECTION", "employees")
     QDRANT_MODE: str        = os.getenv("QDRANT_MODE", "local")
-    QDRANT_LOCAL_PATH: str  = _project_path(os.getenv("QDRANT_LOCAL_PATH", "qdrant_storage"))
+    QDRANT_LOCAL_PATH: str  = _resolve_with_base(
+        os.getenv("QDRANT_LOCAL_PATH", ""),
+        (_DATA_PATH / "qdrant_storage") if _ISOLATED_DATA else (BASE_DIR / "qdrant_storage"),
+    )
 
-    # --- InsightFace / ONNX Runtime ---
+    # --- InsightFace / ONNX Runtime (read-only assets, tách khỏi DATA_DIR) ---
     INSIGHTFACE_MODEL: str  = os.getenv("INSIGHTFACE_MODEL", "buffalo_l")
     MODEL_DIR: str          = _project_path(os.getenv("MODEL_DIR", "models"))
 
     # Số chiều embedding mong đợi của model ArcFace (buffalo_l/buffalo_s = 512).
     EMBEDDING_DIM: int      = int(os.getenv("EMBEDDING_DIM", 512))
-
-    # --- Thư mục dữ liệu / log ---
-    DATA_DIR: str           = _project_path(os.getenv("DATA_DIR", "data"))
-    LOGS_DIR: str           = _project_path(os.getenv("LOGS_DIR", "logs"))
 
     # --- Đăng ký nhân viên ---
     # Mặc định KHÔNG lưu ảnh thô sinh trắc học ra đĩa trừ khi được bật tường minh.
@@ -97,6 +197,23 @@ class Config:
     ENROLL_MIN_FACE_SCORE: float = float(os.getenv("ENROLL_MIN_FACE_SCORE", 0.6))
     # Ngưỡng cosine similarity tối đa giữa các mẫu đăng ký của cùng 1 người để buộc đổi góc mặt.
     ENROLL_MAX_SAMPLE_SIMILARITY: float = float(os.getenv("ENROLL_MAX_SAMPLE_SIMILARITY", 0.92))
+
+    # Độ nét tối thiểu của mẫu đăng ký (0 = tắt); chỉ nhằm loại ảnh mờ nặng.
+    ENROLL_MIN_SHARPNESS: float = float(os.getenv("ENROLL_MIN_SHARPNESS", 12.0))
+    # Các ảnh đăng ký chung một mã phải giống nhau ít nhất mức này, nếu không là ảnh của nhiều người.
+    ENROLL_MIN_SAMPLE_CONSISTENCY: float = float(os.getenv("ENROLL_MIN_SAMPLE_CONSISTENCY", 0.3))
+
+    # --- Chấm công ---
+    # Phiên mở lâu hơn mức này được coi là quên check-out (không phải ca qua đêm).
+    MAX_SHIFT_HOURS: float  = float(os.getenv("MAX_SHIFT_HOURS", 12))
+
+    # --- Chống giả mạo ---
+    # Số lần quay đầu ngẫu nhiên liên tiếp phải làm đúng.
+    LIVENESS_STEPS: int     = max(1, int(os.getenv("LIVENESS_STEPS", 2)))
+    ANTISPOOF_ENABLED: bool = os.getenv("ANTISPOOF_ENABLED", "true").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
+    ANTISPOOF_THRESHOLD: float = float(os.getenv("ANTISPOOF_THRESHOLD", 0.5))
 
     # Provider được tự động resolve — GPU nếu có, fallback CPU
     PROVIDERS: list         = _resolve_providers()
@@ -119,7 +236,9 @@ class Config:
     FRAME_HEIGHT: int       = int(os.getenv("FRAME_HEIGHT", 720))
 
     # --- Detection ---
-    DET_SIZE: int           = int(os.getenv("DET_SIZE", 640))
+    # 320 nhanh hơn 640 khoảng 3-4 lần trên CPU và vẫn bắt tốt khuôn mặt >= 60px của kiosk.
+    # Tăng lên 480/640 nếu cần nhận diện người đứng xa.
+    DET_SIZE: int           = int(os.getenv("DET_SIZE", 320))
     DET_THRESH: float       = float(os.getenv("DET_THRESH", 0.5))
 
 

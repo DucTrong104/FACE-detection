@@ -48,7 +48,6 @@ def main() -> None:
     if str(BASE_DIR) not in sys.path:
         sys.path.insert(0, str(BASE_DIR))
 
-    import cv2
     import numpy as np
     from loguru import logger
     from core.config import config
@@ -59,7 +58,7 @@ def main() -> None:
     if not paths:
         logger.error(f"Không có ảnh trong {args.images}")
         sys.exit(1)
-    images = [img for img in (cv2.imread(str(p)) for p in paths[: args.limit + args.warmup]) if img is not None]
+    images = [img for img in (FaceDetector.preprocess_image(str(p)) for p in paths[: args.limit + args.warmup]) if img is not None]
 
     det = FaceDetector()
     det.initialize()

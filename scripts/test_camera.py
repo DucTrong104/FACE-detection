@@ -42,8 +42,10 @@ import numpy as np
 from loguru import logger
 
 from core.pipeline import FaceRecognitionPipeline, RecognitionStatus, FrameResult
+from core.vector_store import VectorStoreUnavailableError
 from core.config import config
 from core.attendance_db import AttendanceDB
+from core.face_detector import FaceDetector
 from core.font_utils import put_text_vi, put_text_box_vi, measure_text
 from core.liveness import LivenessChallenge
 from core.attendance_session import (
@@ -290,11 +292,14 @@ def draw_best_guess_labels(
             continue
 
         # Tìm ứng viên tốt nhất không dùng threshold
-        candidates = pipeline.store.search(
-            res.embedding,
-            top_k=1,
-            score_threshold=0.0,   # lấy tất cả, kể cả dưới ngưỡng
-        )
+        try:
+            candidates = pipeline.store.search(
+                res.embedding,
+                top_k=1,
+                score_threshold=0.0,   # lấy tất cả, kể cả dưới ngưỡng
+            )
+        except VectorStoreUnavailableError:
+            continue
 
         if not candidates:
             continue
@@ -475,6 +480,7 @@ def process_recognition_step(
         selected_face.detected_face.bbox,
         frame_h,
         now=now,
+        real_score=getattr(selected_face, "real_score", None),
     )
     liv_ms = (time.perf_counter() - t_liv) * 1000
     liveness_passed = prev_liveness_passed
@@ -591,7 +597,12 @@ def run_camera(pipeline: FaceRecognitionPipeline, attendance_mode: str = "auto")
 
     selector = PriorityZoneSelector(grace_frames=5)
     session = IntentAttendanceSession(require_liveness=True)
-    liveness = LivenessChallenge(timeout_sec=8.0, mirrored_input=False)
+    liveness = LivenessChallenge(
+        timeout_sec=8.0,
+        mirrored_input=False,
+        required_steps=config.LIVENESS_STEPS,
+        real_score_threshold=config.ANTISPOOF_THRESHOLD,
+    )
     notification = AttendanceNotification(duration_sec=5.0)
     last_processed_seq = 0
     selected_face = None
@@ -866,7 +877,7 @@ def run_image(pipeline: FaceRecognitionPipeline, image_path: str) -> None:
     """Nhận diện từ file ảnh tĩnh, hiển thị kết quả."""
     import cv2
 
-    frame = cv2.imread(image_path)
+    frame = FaceDetector.preprocess_image(image_path)
     if frame is None:
         logger.error(f"Không đọc được ảnh: {image_path}")
         sys.exit(1)
@@ -950,7 +961,7 @@ def run_benchmark(
     from tqdm import tqdm
 
     for img_path in tqdm(sorted(image_files), desc="Benchmark"):
-        frame = cv2.imread(str(img_path))
+        frame = FaceDetector.preprocess_image(str(img_path))
         if frame is None:
             continue
 
@@ -1060,29 +1071,32 @@ def main():
 
     # Khởi tạo pipeline
     pipeline = FaceRecognitionPipeline()
-    pipeline.initialize()
+    try:
+        pipeline.initialize()
 
-    # Thông tin hệ thống trước khi chạy
-    stats = pipeline.get_stats()
-    logger.info(
-        f"Hệ thống: {stats['total_employees']} nhân viên | "
-        f"{stats['total_vectors']} vectors | "
-        f"threshold={config.SIMILARITY_THRESHOLD}"
-    )
-
-    if stats["total_employees"] == 0:
-        logger.warning(
-            "Chưa có nhân viên nào trong database! "
-            "Hãy chạy register_employee.py trước."
+        # Thông tin hệ thống trước khi chạy
+        stats = pipeline.get_stats()
+        logger.info(
+            f"Hệ thống: {stats['total_employees']} nhân viên | "
+            f"{stats['total_vectors']} vectors | "
+            f"threshold={config.SIMILARITY_THRESHOLD}"
         )
 
-    # Chọn chế độ chạy
-    if args.benchmark:
-        run_benchmark(pipeline, args.folder)
-    elif args.image:
-        run_image(pipeline, args.image)
-    else:
-        run_camera(pipeline, attendance_mode=args.mode)
+        if stats["total_employees"] == 0:
+            logger.warning(
+                "Chưa có nhân viên nào trong database! "
+                "Hãy chạy register_employee.py trước."
+            )
+
+        # Chọn chế độ chạy
+        if args.benchmark:
+            run_benchmark(pipeline, args.folder)
+        elif args.image:
+            run_image(pipeline, args.image)
+        else:
+            run_camera(pipeline, attendance_mode=args.mode)
+    finally:
+        pipeline.close()
 
 
 if __name__ == "__main__":

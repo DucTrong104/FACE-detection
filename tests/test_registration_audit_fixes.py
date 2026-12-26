@@ -401,32 +401,73 @@ class TestRegistrationAuditFixes(unittest.TestCase):
         self.assertFalse(ok_w)
         self.assertEqual({p["point_id"] for p in self.store.get_employee_points("EMP_REP")}, orig_ids)
 
-        # Case B: Ghi mới thành công nhưng xóa vector cũ ném ngoại lệ -> rollback vector mới, giữ nguyên vector cũ
+        # Case B: Kích hoạt thế hệ mới thành công nhưng xóa thế hệ cũ ném ngoại lệ ->
+        # giữ nguyên G_new active, G_old nằm trong retired_generations để GC dọn lại an toàn
+        orig_gen = self.store.get_employee_meta("EMP_REP")["active_generation"]
+        new_b1, new_b2 = _unit_vec(84), _unit_vec(85)
         with patch.object(self.store, "delete_points", side_effect=RuntimeError("delete old failed")):
-            ok_d, _ = self.pipeline.register_employee(
+            ok_d, msg_d = self.pipeline.register_employee(
                 "EMP_REP",
                 "New User",
                 images=[],
                 min_samples=2,
-                embeddings=[_unit_vec(84), _unit_vec(85)],
+                embeddings=[new_b1, new_b2],
                 replace_existing=True,
             )
         self.assertFalse(ok_d)
-        self.assertEqual({p["point_id"] for p in self.store.get_employee_points("EMP_REP")}, orig_ids)
+        self.assertIn("chưa hoàn tất", msg_d)
+        meta_b = self.store.get_employee_meta("EMP_REP")
+        self.assertEqual(meta_b["lifecycle_state"], "generation_ready")
+        gen_b = meta_b["active_generation"]
+        self.assertNotEqual(gen_b, orig_gen)
+        self.assertIn(orig_gen, meta_b["retired_generations"])
+        active_b = self.store.get_employee_points("EMP_REP")
+        active_b_ids = {p["point_id"] for p in active_b}
+        self.assertEqual(len(active_b_ids), 2)
+        self.assertTrue(active_b_ids.isdisjoint(orig_ids))
+        self.assertTrue(all(p.get("generation_id") == gen_b for p in active_b))
+        self.assertEqual(self.store.match_with_status(old_v1), (None, "unknown"))
+        res_b, st_b = self.store.match_with_status(new_b1)
+        self.assertEqual(st_b, "recognized")
+        self.assertEqual(res_b.employee_id, "EMP_REP")
+        self.assertEqual(res_b.payload.get("generation_id"), gen_b)
+        self.assertEqual(self.store.gc_retired_generations(employee_id="EMP_REP"), 2)
+        self.assertEqual(self.store.get_employee_meta("EMP_REP")["retired_generations"], [])
+        self.assertEqual(self.store.gc_retired_generations(employee_id="EMP_REP"), 0)
+        self.assertEqual({p["point_id"] for p in self.store.get_employee_points("EMP_REP")}, active_b_ids)
 
-        # Case C: delete_points âm thầm không xóa (trạng thái nửa vời 4 vector) -> hậu kiểm phát hiện & rollback!
+        # Case C: delete_points âm thầm không xóa -> G_new vẫn active, G_old ở retired_generations và GC dọn sạch khi chạy lại
+        new_c1, new_c2 = _unit_vec(86), _unit_vec(87)
         with patch.object(self.store, "delete_points", return_value=None):
             ok_post, msg_post = self.pipeline.register_employee(
                 "EMP_REP",
                 "New User",
                 images=[],
                 min_samples=2,
-                embeddings=[_unit_vec(86), _unit_vec(87)],
+                embeddings=[new_c1, new_c2],
                 replace_existing=True,
             )
         self.assertFalse(ok_post)
-        self.assertIn("Hậu kiểm", msg_post)
-        self.assertEqual({p["point_id"] for p in self.store.get_employee_points("EMP_REP")}, orig_ids)
+        self.assertIn("chưa hoàn tất", msg_post)
+        meta_c = self.store.get_employee_meta("EMP_REP")
+        self.assertEqual(meta_c["lifecycle_state"], "generation_ready")
+        gen_c = meta_c["active_generation"]
+        self.assertNotEqual(gen_c, gen_b)
+        self.assertIn(gen_b, meta_c["retired_generations"])
+        active_c = self.store.get_employee_points("EMP_REP")
+        active_c_ids = {p["point_id"] for p in active_c}
+        self.assertEqual(len(active_c_ids), 2)
+        self.assertTrue(active_c_ids.isdisjoint(active_b_ids))
+        self.assertTrue(all(p.get("generation_id") == gen_c for p in active_c))
+        self.assertEqual(self.store.match_with_status(new_b1), (None, "unknown"))
+        res_c, st_c = self.store.match_with_status(new_c1)
+        self.assertEqual(st_c, "recognized")
+        self.assertEqual(res_c.employee_id, "EMP_REP")
+        self.assertEqual(res_c.payload.get("generation_id"), gen_c)
+        self.assertEqual(self.store.gc_retired_generations(employee_id="EMP_REP"), 2)
+        self.assertEqual(self.store.get_employee_meta("EMP_REP")["retired_generations"], [])
+        self.assertEqual(self.store.gc_retired_generations(employee_id="EMP_REP"), 0)
+        self.assertEqual({p["point_id"] for p in self.store.get_employee_points("EMP_REP")}, active_c_ids)
 
         # Case D: Thay thế thành công -> đúng 2 vector mới và giữ nguyên employee_uuid nội bộ
         ok_ok, _ = self.pipeline.register_employee(

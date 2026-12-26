@@ -31,7 +31,7 @@ evaluation/
 
 ## 2. Cách chạy đánh giá
 
-Chạy từ thư mục `face_recognition_pipeline/`:
+Chạy từ thư mục gốc dự án `FACE-detection/`:
 
 ```powershell
 # Bước 1: Trích xuất embedding & tính cosine similarity cho các cặp genuine/impostor
@@ -42,6 +42,15 @@ python evaluation/calculate_metrics.py --input evaluation/output/pair_similariti
 
 # Bước 3: Phân tích phân phối similarity & vẽ biểu đồ (Distribution + ROC)
 python evaluation/analyze_similarity.py --input evaluation/output/pair_similarities.csv --output-dir evaluation/output
+
+# Bước 4 (Khuyến nghị): Chọn ngưỡng từ tập validation và báo cáo độc lập trên tập test
+python evaluation/evaluate_recognition.py --dataset evaluation/dataset/validation --output evaluation/output/val_pairs.csv
+python evaluation/evaluate_recognition.py --dataset evaluation/dataset/test --output evaluation/output/test_pairs.csv
+python evaluation/select_threshold.py --val evaluation/output/val_pairs.csv --test evaluation/output/test_pairs.csv --criterion far --target-far 0.001
+
+# Bước 5 (Tùy chọn): Benchmark latency / FPS giữa các gói model (buffalo_l vs buffalo_s) & CPU/GPU
+python evaluation/benchmark_models.py --model buffalo_l --images evaluation/dataset/test
+python evaluation/benchmark_models.py --model buffalo_s --images evaluation/dataset/test
 ```
 
 ---
