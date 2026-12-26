@@ -58,6 +58,11 @@ class AdminWindow(QWidget):
             page.refresh_data()
         return True
 
+    def refresh_current_page(self) -> None:
+        page = self.stack.currentWidget()
+        if page is not None and self.controller.is_initialized and hasattr(page, "refresh_data"):
+            page.refresh_data()
+
     @property
     def current_route(self) -> str:
         widget = self.stack.currentWidget()

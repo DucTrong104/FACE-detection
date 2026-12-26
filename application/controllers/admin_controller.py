@@ -89,6 +89,16 @@ class AdminController:
     def is_initialized(self) -> bool:
         return bool(getattr(self.resources, "is_initialized", False))
 
+    def startup(self) -> ServiceResult[SystemHealth]:
+        return self.system.startup()
+
+    def startup_async(
+        self,
+        callback: Callable[[ServiceResult[SystemHealth]], None],
+    ) -> threading.Thread:
+        """Khởi tạo ResourceContainer trên luồng nền để không treo UI thread."""
+        return self._run_bg("BackendStartupWorker", lambda: callback(self.startup()))
+
     def health_check(self) -> ServiceResult[SystemHealth]:
         return self.system.health_check()
 
@@ -258,6 +268,14 @@ class AdminController:
             if not images:
                 callback(ServiceResult.failure("NO_IMAGES", "Không có ảnh hợp lệ để đăng ký."))
                 return
+            if not self.is_initialized:
+                startup_res = self.startup()
+                if not startup_res.ok:
+                    callback(ServiceResult.failure(
+                        startup_res.error_code or "STARTUP_FAILED",
+                        startup_res.message or "Không thể khởi tạo backend.",
+                    ))
+                    return
             if replace_existing:
                 res = self.replace_employee(
                     employee_id=employee_id,
