@@ -472,7 +472,12 @@ class FaceRecognitionPipeline:
             return False, err
 
         # Kiểm tra nhanh trước khi trích xuất embedding tốn tài nguyên
-        if not allow_existing and not replace_existing and self._employee_exists_safe(employee_id):
+        if (
+            embeddings is None
+            and not allow_existing
+            and not replace_existing
+            and self._employee_exists_safe(employee_id)
+        ):
             return False, (
                 f"Mã nhân viên '{employee_id}' đã tồn tại. "
                 f"Hãy dùng mã khác, hoặc xóa/thêm mẫu qua scripts/register_employee.py."
