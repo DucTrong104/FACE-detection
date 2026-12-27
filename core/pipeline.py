@@ -38,6 +38,7 @@ from core.vector_store import (
     LIFECYCLE_STAGING_NEW,
     LIFECYCLE_GENERATION_READY,
     LIFECYCLE_DELETING,
+    LIFECYCLE_LOCKED,
     LIFECYCLE_MIGRATION_FAILED,
     LIFECYCLE_UNCERTAIN,
     acquire_registration_lock,
@@ -483,6 +484,12 @@ class FaceRecognitionPipeline:
         ok, err = validate_sample_count(min_samples)
         if not ok:
             return False, err
+
+        # Hồ sơ bị máy chủ trung tâm từ chối không được dùng nữa: dọn để đăng ký lại mã này
+        if isinstance(self.store, VectorStore):
+            locked = self.store.get_employee_meta(employee_id)
+            if locked is not None and locked.get("lifecycle_state") == LIFECYCLE_LOCKED:
+                self.delete_employee_data(employee_id)
 
         # Kiểm tra nhanh trước khi trích xuất embedding tốn tài nguyên
         if (

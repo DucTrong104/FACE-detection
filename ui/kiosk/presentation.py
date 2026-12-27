@@ -102,17 +102,19 @@ def format_liveness_instruction(liveness: LivenessSnapshot, require_liveness: bo
     if liveness.phase == LivenessPhase.PASSED:
         return ("Xác thực người thật thành công", "success")
     if liveness.phase == LivenessPhase.TIMED_OUT:
-        return ("Quay sai hướng hoặc hết giờ. Vui lòng làm lại", "danger")
+        if liveness.wrong_turn:
+            return ("Bạn quay ngược hướng. Nhìn thẳng để làm lại", "danger")
+        return ("Hết giờ. Nhìn thẳng để làm lại", "warning")
     if liveness.phase == LivenessPhase.RETURN_CENTER:
         return ("Hãy nhìn thẳng vào camera", "info")
     if liveness.phase == LivenessPhase.SPOOF_SUSPECTED:
         return ("Nghi ngờ ảnh/màn hình. Hãy nhìn thẳng, nơi đủ sáng", "danger")
     if liveness.phase == LivenessPhase.LOCKED:
-        return (f"Sai hướng nhiều lần. Thử lại sau {max(1, int(round(liveness.remaining_sec)))}s", "danger")
+        return (f"Quay ngược hướng nhiều lần. Thử lại sau {max(1, int(round(liveness.remaining_sec)))}s", "danger")
     if liveness.phase == LivenessPhase.CHALLENGE_ACTIVE:
         challenge_texts = {
-            LivenessChallengeKind.TURN_LEFT: "Vui lòng quay đầu sang TRÁI",
-            LivenessChallengeKind.TURN_RIGHT: "Vui lòng quay đầu sang PHẢI",
+            LivenessChallengeKind.TURN_LEFT: "Quay đầu sang TRÁI của bạn",
+            LivenessChallengeKind.TURN_RIGHT: "Quay đầu sang PHẢI của bạn",
             LivenessChallengeKind.MOVE_CLOSER: "Vui lòng tiến SÁT camera hơn",
         }
         base = challenge_texts.get(liveness.challenge, "Vui lòng thực hiện chuyển động khuôn mặt")

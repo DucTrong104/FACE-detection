@@ -32,9 +32,16 @@ class AttendanceService:
                     "Mã nhân viên chấm công không khớp kết quả nhận diện.",
                 )
 
-        res = self._res.db.record(employee_id, full_name, action_mode=action_mode)
+        extra = {}
+        payload = getattr(getattr(verified_recognition, "match", None), "payload", None)
+        if isinstance(payload, dict) and payload.get("employee_uuid"):
+            extra["employee_uuid"] = str(payload["employee_uuid"])
+        res = self._res.db.record(employee_id, full_name, action_mode=action_mode, **extra)
         action = res.get("action")
         if action in ("check_in", "check_out"):
+            sync = getattr(self._res, "sync", None)
+            if sync is not None:
+                sync.notify()
             return ServiceResult.success(res, message=res.get("message", ""))
         if action == "error":
             return ServiceResult.failure("DATABASE_ERROR", res.get("message", "Lỗi cơ sở dữ liệu"), data=res)

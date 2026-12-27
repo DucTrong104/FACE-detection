@@ -11,6 +11,7 @@ from ui.admin.pages.employees_page import EmployeesPage
 from ui.admin.pages.recognition_page import RecognitionPage
 from ui.admin.pages.reports_page import ReportsPage
 from ui.admin.pages.settings_page import SettingsPage
+from ui.admin.pages.sync_page import SyncPage
 
 ADMIN_ROUTES: List[Tuple[str, str]] = [
     ("dashboard", "Tổng quan"),
@@ -18,17 +19,19 @@ ADMIN_ROUTES: List[Tuple[str, str]] = [
     ("recognition", "Nhận diện"),
     ("attendance", "Chấm công"),
     ("reports", "Báo cáo"),
+    ("sync", "Đồng bộ"),
     ("settings", "Cài đặt"),
 ]
 
 
 def create_admin_pages(controller: AdminController) -> dict[str, QWidget]:
-    """Create the six Phase 2 Admin pages wired to AdminController."""
+    """Create the Admin pages wired to AdminController."""
     return {
         "dashboard": DashboardPage(controller),
         "employees": EmployeesPage(controller),
         "recognition": RecognitionPage(controller),
         "attendance": AttendancePage(controller),
         "reports": ReportsPage(controller),
+        "sync": SyncPage(controller),
         "settings": SettingsPage(controller),
     }

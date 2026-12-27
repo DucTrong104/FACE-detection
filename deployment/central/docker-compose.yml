@@ -1,0 +1,77 @@
+# Máy chủ trung tâm cho nhiều máy chấm công. Hướng dẫn: docs/central_sync.md
+#   cd deployment/central
+#   copy .env.example .env      (rồi sửa CENTRAL_HOST và hai mật khẩu)
+#   docker compose up -d --build
+name: chamcong-central
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: central
+      POSTGRES_DB: central
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Dat POSTGRES_PASSWORD trong .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U central -d central"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.1
+    restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?Dat QDRANT_API_KEY trong .env}
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deployment/central/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+      qdrant: { condition: service_healthy }
+    environment:
+      CENTRAL_DATABASE_URL: postgresql://central:${POSTGRES_PASSWORD}@postgres:5432/central
+      CENTRAL_QDRANT_URL: http://qdrant:6333
+      CENTRAL_QDRANT_API_KEY: ${QDRANT_API_KEY}
+      CENTRAL_MODEL_VERSION: ${CENTRAL_MODEL_VERSION:-buffalo_l}
+      CENTRAL_SIMILARITY_THRESHOLD: ${CENTRAL_SIMILARITY_THRESHOLD:-0.5}
+      CENTRAL_MAX_SHIFT_HOURS: ${CENTRAL_MAX_SHIFT_HOURS:-12}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  # Cổng duy nhất mở ra mạng LAN
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on:
+      api: { condition: service_healthy }
+    ports:
+      - "${CENTRAL_PORT:-8443}:8443"
+    environment:
+      CENTRAL_HOST: ${CENTRAL_HOST:?Dat CENTRAL_HOST la IP hoac ten may chu trong .env}
+      CENTRAL_UPSTREAM: api:8000
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+
+volumes:
+  postgres_data:
+  qdrant_data:
+  caddy_data:

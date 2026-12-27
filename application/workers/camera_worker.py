@@ -231,6 +231,9 @@ class CameraWorker:
                         continue
 
                     consecutive_failures = 0
+                    if getattr(self._res, "camera_mirrored", False) is True:
+                        # Đưa về ảnh gốc chưa lật để mọi bước sau dùng chung một quy ước trái/phải
+                        frame = np.ascontiguousarray(frame[:, ::-1])
                     ts = time.time()
                     with self._lifecycle_lock:
                         self._sequence += 1

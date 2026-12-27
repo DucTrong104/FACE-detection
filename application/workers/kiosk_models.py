@@ -244,6 +244,7 @@ class LivenessSnapshot:
     timeout_sec: float = 8.0
     passed: bool = False
     timed_out: bool = False
+    wrong_turn: bool = False
     step: int = 1
     total_steps: int = 1
 

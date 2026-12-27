@@ -73,10 +73,11 @@ class TestLivenessSequence(unittest.TestCase):
     def test_wrong_direction_fails_and_repeated_mistakes_lock(self):
         lc = LivenessChallenge(required_steps=1, max_wrong_turns=2, lock_seconds=15.0)
         with patch("core.liveness.random.choice", return_value=ChallengeType.TURN_LEFT):
-            self.assertTrue(self._run(lc, [0.0, -0.25], start=0.0).timed_out)
+            first = self._run(lc, [0.0] * 4 + [-0.25] * 3, start=0.0)
+            self.assertTrue(first.timed_out and first.wrong_turn)
             lc.reset()  # bước ra khỏi khung hình không xóa bộ đếm
-            self.assertTrue(self._run(lc, [0.0, -0.25], start=5.0).timed_out)
-            self.assertTrue(lc.update("E1", _landmarks(0.0), BBOX, 720, now=8.0).locked)
+            self.assertTrue(self._run(lc, [0.0] * 4 + [-0.25] * 3, start=5.0).timed_out)
+            self.assertTrue(lc.update("E1", _landmarks(0.0), BBOX, 720, now=9.0).locked)
             self.assertFalse(lc.update("E1", _landmarks(0.0), BBOX, 720, now=25.0).locked)
 
     def test_looping_replay_video_is_mostly_rejected_by_challenge_alone(self):

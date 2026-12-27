@@ -110,3 +110,19 @@ QLineEdit, QComboBox, QDateEdit {
 QLineEdit:focus, QComboBox:focus, QDateEdit:focus {
     border-color: #3B82F6;
 }
+
+QTabWidget::pane {
+    border: none;
+}
+
+QTabBar::tab {
+    background-color: transparent;
+    color: #94A3B8;
+    padding: 8px 14px;
+    border-bottom: 2px solid transparent;
+}
+
+QTabBar::tab:selected {
+    color: #F8FAFC;
+    border-bottom-color: #3B82F6;
+}

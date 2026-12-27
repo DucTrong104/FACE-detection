@@ -1,0 +1,14 @@
+{
+	admin off
+	auto_https disable_redirects
+	# Thiết bị nối bằng địa chỉ IP không gửi tên máy (SNI), nên cần chứng chỉ mặc định
+	default_sni {$CENTRAL_HOST}
+}
+
+https://{$CENTRAL_HOST}:8443 {
+	tls internal
+	request_body {
+		max_size 5MB
+	}
+	reverse_proxy {$CENTRAL_UPSTREAM}
+}
