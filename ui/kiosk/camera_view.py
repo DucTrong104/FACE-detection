@@ -42,6 +42,14 @@ class CameraViewportWidget(QWidget):
         self._priority_zone: Optional[PriorityZoneState] = None
         self._camera_state: CameraState = CameraState.STOPPED
         self._fps: float = 0.0
+        self._fill_light_active: bool = False
+
+    def set_fill_light_active(self, active: bool) -> None:
+        """Toggle a pure-Qt bright surround border to gently illuminate the user's face in dim rooms."""
+        flag = bool(active)
+        if self._fill_light_active != flag:
+            self._fill_light_active = flag
+            self.update()
 
     def update_frame(self, payload: CameraFramePayload) -> None:
         """Accept a display-ready RGB frame payload and schedule an asynchronous repaint."""
@@ -120,11 +128,17 @@ class CameraViewportWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
-        # Surface background
-        painter.fillRect(self.rect(), QColor("#0F172A"))
-        border_pen = QPen(QColor("#334155"), 1.5)
-        painter.setPen(border_pen)
-        painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 10, 10)
+        # Surface background (warm-white fill-light halo when active in low-light rooms)
+        if self._fill_light_active:
+            painter.fillRect(self.rect(), QColor("#FFFBEB"))
+            border_pen = QPen(QColor("#FEF08A"), 6.0)
+            painter.setPen(border_pen)
+            painter.drawRoundedRect(self.rect().adjusted(3, 3, -3, -3), 10, 10)
+        else:
+            painter.fillRect(self.rect(), QColor("#0F172A"))
+            border_pen = QPen(QColor("#334155"), 1.5)
+            painter.setPen(border_pen)
+            painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 10, 10)
 
         if self._image is None:
             self._paint_placeholder(painter)
@@ -132,6 +146,9 @@ class CameraViewportWidget(QWidget):
             return
 
         target = self._compute_draw_rect()
+        if self._fill_light_active and target.width() > 48 and target.height() > 48:
+            # Soft inner luminous margin around the camera image acts as screen ring-light
+            target = target.adjusted(14, 14, -14, -14)
         painter.drawImage(target, self._image)
 
         self._paint_priority_zone(painter, target)

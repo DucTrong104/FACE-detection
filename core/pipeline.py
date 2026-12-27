@@ -29,6 +29,13 @@ from core.antispoof import AntiSpoofDetector
 from core.face_detector import FaceDetector, DetectedFace, FaceDetectionError
 from core.face_quality import count_identity_groups, face_sharpness
 from core.face_recognizer import FaceRecognizer, FaceEmbedding
+from core.low_light import (
+    FrameLightingMetrics,
+    LightingCondition,
+    assess_face_lighting,
+    enhance_low_light_frame,
+    estimate_ambient_luma,
+)
 from core.vector_store import (
     VectorStore,
     SearchResult,
@@ -138,6 +145,9 @@ class RecognitionResult:
     aligned_face: Optional[np.ndarray] = field(default=None)  # ảnh 112x112
     error_message: Optional[str] = field(default=None)        # chi tiết lỗi hạ tầng nếu có
     real_score: Optional[float] = field(default=None)         # xác suất người thật (None nếu không đo)
+    lighting_condition: LightingCondition = field(default=LightingCondition.NORMAL)
+    roi_luma: Optional[float] = field(default=None)
+    blur_score: Optional[float] = field(default=None)
 
     # --- Shortcut properties ---
 
@@ -199,6 +209,11 @@ class FrameResult:
     results: List[RecognitionResult]    # danh sách kết quả, mỗi khuôn mặt một item
     frame_time_ms: float                # tổng thời gian xử lý frame
     face_count: int                     # số khuôn mặt phát hiện được
+    lighting_condition: LightingCondition = field(default=LightingCondition.NORMAL)
+    ambient_luma: Optional[float] = field(default=None)
+    roi_luma: Optional[float] = field(default=None)
+    blur_score: Optional[float] = field(default=None)
+    low_light_enhanced: bool = field(default=False)
 
     @property
     def recognized_count(self) -> int:
@@ -241,6 +256,8 @@ class FaceRecognitionPipeline:
         self.store      = VectorStore()
         self.antispoof  = AntiSpoofDetector()
         self._initialized = False
+        self._last_light_log_state: Optional[LightingCondition] = None
+        self._last_light_log_ts: float = 0.0
 
     def initialize(self) -> None:
         """
@@ -272,9 +289,33 @@ class FaceRecognitionPipeline:
     # XỬ LÝ NHẬN DIỆN
     # ------------------------------------------------------------------
 
+    def _log_lighting_transition(self, metrics: FrameLightingMetrics) -> None:
+        """Ghi log chẩn đoán ánh sáng theo sự kiện đổi trạng thái hoặc giới hạn tần suất (10s)."""
+        now = time.monotonic()
+        last_state = getattr(self, "_last_light_log_state", None)
+        last_ts = getattr(self, "_last_light_log_ts", 0.0)
+        if metrics.condition == last_state and (now - last_ts) < 10.0:
+            return
+        if metrics.condition == LightingCondition.NORMAL and last_state in (None, LightingCondition.NORMAL):
+            return
+        self._last_light_log_state = metrics.condition
+        self._last_light_log_ts = now
+        logger.info(
+            f"Lighting | state={metrics.condition.value} | "
+            f"ambient_Y={metrics.ambient_luma:.1f} | "
+            f"roi_Y={'n/a' if metrics.roi_luma is None else f'{metrics.roi_luma:.1f}'} | "
+            f"blur={'n/a' if metrics.roi_sharpness is None else f'{metrics.roi_sharpness:.1f}'} | "
+            f"enhanced={metrics.enhanced}"
+        )
+
     def process_frame(self, frame: np.ndarray) -> FrameResult:
         """
         Xử lý một frame từ camera: detect → embed → search.
+
+        Trong môi trường thiếu sáng:
+          - Tăng cường luma thích ứng nhẹ chỉ cho bước phát hiện khuôn mặt (SCRFD) và chống giả mạo
+            thụ động (MiniFASNet) khi độ sáng rơi dưới ngưỡng cấu hình.
+          - Giữ nguyên khung hình gốc cho ArcFace để bảo toàn độ chính xác nhận diện và biên an toàn.
 
         Args:
             frame: Ảnh BGR từ OpenCV (cv2.VideoCapture.read()).
@@ -287,13 +328,45 @@ class FaceRecognitionPipeline:
 
         t_frame_start = time.time()
 
-        # Bước 1: Phát hiện khuôn mặt bằng SCRFD
-        faces = self.detector.detect(frame, min_face_size=self.MIN_FACE_SIZE, raise_on_error=True)
+        ambient_luma, ambient_glare = estimate_ambient_luma(frame)
+        detect_frame = frame
+        was_enhanced = False
+        enhanced_luma: Optional[float] = None
+        if config.LOW_LIGHT_ENHANCE_ENABLED and ambient_luma < config.LOW_LIGHT_LUMA_THRESHOLD:
+            detect_frame, was_enhanced, enhanced_luma = enhance_low_light_frame(
+                frame,
+                luma=ambient_luma,
+                low_light_threshold=config.LOW_LIGHT_LUMA_THRESHOLD,
+                too_dark_threshold=config.TOO_DARK_LUMA_THRESHOLD,
+                target_luma=config.LOW_LIGHT_TARGET_LUMA,
+                clahe_clip=config.LOW_LIGHT_CLAHE_CLIP,
+            )
+
+        # Bước 1: Phát hiện khuôn mặt bằng SCRFD (dùng ảnh tăng cường luma khi thiếu sáng)
+        faces = self.detector.detect(detect_frame, min_face_size=self.MIN_FACE_SIZE, raise_on_error=True)
 
         results = []
-        for face in faces:
+        primary_metrics: Optional[FrameLightingMetrics] = None
+        for idx, face in enumerate(faces):
             try:
-                result = self._process_single_face(frame, face)
+                metrics = assess_face_lighting(
+                    frame,
+                    face.bbox,
+                    ambient_luma=ambient_luma,
+                    ambient_glare=ambient_glare,
+                    low_light_threshold=config.LOW_LIGHT_LUMA_THRESHOLD,
+                    too_dark_threshold=config.TOO_DARK_LUMA_THRESHOLD,
+                    enhanced=was_enhanced,
+                    enhanced_luma=enhanced_luma,
+                )
+                if idx == 0:
+                    primary_metrics = metrics
+                result = self._process_single_face(
+                    frame,
+                    face,
+                    lighting=metrics,
+                    enhanced_frame=detect_frame if was_enhanced else None,
+                )
             except Exception as exc:
                 logger.error(f"Lỗi xử lý khuôn mặt đơn lẻ: {exc}")
                 result = RecognitionResult(
@@ -305,22 +378,45 @@ class FaceRecognitionPipeline:
                 )
             results.append(result)
 
+        if primary_metrics is None:
+            primary_metrics = assess_face_lighting(
+                frame,
+                None,
+                ambient_luma=ambient_luma,
+                ambient_glare=ambient_glare,
+                low_light_threshold=config.LOW_LIGHT_LUMA_THRESHOLD,
+                too_dark_threshold=config.TOO_DARK_LUMA_THRESHOLD,
+                enhanced=was_enhanced,
+                enhanced_luma=enhanced_luma,
+            )
+        self._log_lighting_transition(primary_metrics)
+
         frame_time = (time.time() - t_frame_start) * 1000
 
         return FrameResult(
             results=results,
             frame_time_ms=frame_time,
             face_count=len(faces),
+            lighting_condition=primary_metrics.condition,
+            ambient_luma=primary_metrics.ambient_luma,
+            roi_luma=primary_metrics.roi_luma,
+            blur_score=primary_metrics.roi_sharpness,
+            low_light_enhanced=was_enhanced,
         )
 
     def _process_single_face(
         self,
         frame: np.ndarray,
         face: DetectedFace,
+        lighting: Optional[FrameLightingMetrics] = None,
+        enhanced_frame: Optional[np.ndarray] = None,
     ) -> RecognitionResult:
         """Xử lý nhận diện cho một khuôn mặt đã phát hiện."""
 
         t_start = time.time()
+        light_cond = lighting.condition if lighting is not None else LightingCondition.NORMAL
+        roi_luma = lighting.roi_luma if lighting is not None else None
+        blur_score = lighting.roi_sharpness if lighting is not None else None
 
         # Kiểm tra chất lượng: bỏ qua khuôn mặt detection score thấp
         if face.score < self.MIN_FACE_SCORE:
@@ -330,9 +426,12 @@ class FaceRecognitionPipeline:
                 embedding=None,
                 match=None,
                 processing_time_ms=(time.time() - t_start) * 1000,
+                lighting_condition=light_cond,
+                roi_luma=roi_luma,
+                blur_score=blur_score,
             )
 
-        # Bước 2: Trích xuất embedding bằng ArcFace
+        # Bước 2: Trích xuất embedding bằng ArcFace (luôn chạy trên ảnh gốc chưa CLAHE)
         face_embedding: Optional[FaceEmbedding] = \
             self.recognizer.extract_embedding(frame, face)
 
@@ -343,6 +442,9 @@ class FaceRecognitionPipeline:
                 embedding=None,
                 match=None,
                 processing_time_ms=(time.time() - t_start) * 1000,
+                lighting_condition=light_cond,
+                roi_luma=roi_luma,
+                blur_score=blur_score,
             )
 
         # Bước 3: Tìm kiếm trong Qdrant (trả về cả kết quả lẫn trạng thái trong một truy vấn)
@@ -358,6 +460,9 @@ class FaceRecognitionPipeline:
                 processing_time_ms=(time.time() - t_start) * 1000,
                 aligned_face=face_embedding.aligned_face,
                 error_message=str(exc),
+                lighting_condition=light_cond,
+                roi_luma=roi_luma,
+                blur_score=blur_score,
             )
         except GenerationInconsistencyError as exc:
             logger.error(f"Không nhất quán snapshot thế hệ khi nhận diện: {exc}")
@@ -369,6 +474,9 @@ class FaceRecognitionPipeline:
                 processing_time_ms=(time.time() - t_start) * 1000,
                 aligned_face=face_embedding.aligned_face,
                 error_message=str(exc),
+                lighting_condition=light_cond,
+                roi_luma=roi_luma,
+                blur_score=blur_score,
             )
         except VectorStoreUnavailableError as exc:
             logger.error(f"Qdrant không khả dụng khi nhận diện: {exc}")
@@ -380,6 +488,9 @@ class FaceRecognitionPipeline:
                 processing_time_ms=(time.time() - t_start) * 1000,
                 aligned_face=face_embedding.aligned_face,
                 error_message=str(exc),
+                lighting_condition=light_cond,
+                roi_luma=roi_luma,
+                blur_score=blur_score,
             )
 
         status = {
@@ -387,11 +498,38 @@ class FaceRecognitionPipeline:
             "ambiguous": RecognitionStatus.AMBIGUOUS,
         }.get(status_str, RecognitionStatus.UNKNOWN)
 
-        # Bước 4: chỉ đo người thật/giả cho khuôn mặt đã nhận ra (người lạ không chấm công được)
+        # Bước 4: chỉ đo người thật/giả cho khuôn mặt đã nhận ra (người lạ không chấm công được).
+        # Khi phòng thiếu sáng (không phải tối đen), đưa khung hình đã tăng cường luma nhẹ vào MiniFASNet
+        # để tránh vùng tối bị hiểu nhầm thành viền màn hình / ảnh phát lại.
         real_score: Optional[float] = None
         antispoof = getattr(self, "antispoof", None)
         if status == RecognitionStatus.RECOGNIZED and antispoof is not None:
-            real_score = antispoof.real_score(frame, face.bbox)
+            antispoof_input = frame
+            if (
+                config.LOW_LIGHT_ENHANCE_ENABLED
+                and light_cond in (LightingCondition.LOW_LIGHT, LightingCondition.BLURRY)
+            ):
+                if enhanced_frame is not None:
+                    antispoof_input = enhanced_frame
+                else:
+                    antispoof_input, _, _ = enhance_low_light_frame(
+                        frame,
+                        luma=roi_luma,
+                        low_light_threshold=config.LOW_LIGHT_LUMA_THRESHOLD,
+                        too_dark_threshold=config.TOO_DARK_LUMA_THRESHOLD,
+                        target_luma=config.LOW_LIGHT_TARGET_LUMA,
+                        clahe_clip=config.LOW_LIGHT_CLAHE_CLIP,
+                    )
+            elif (
+                config.LOW_LIGHT_ENHANCE_ENABLED
+                and enhanced_frame is not None
+                and light_cond == LightingCondition.NORMAL
+                and lighting is not None
+                and lighting.ambient_luma < config.LOW_LIGHT_LUMA_THRESHOLD
+            ):
+                # Trường hợp mặt sáng nhờ màn hình nhưng nền phòng tối đen: dùng khung hình đã nâng nền nhẹ
+                antispoof_input = enhanced_frame
+            real_score = antispoof.real_score(antispoof_input, face.bbox)
 
         processing_time = (time.time() - t_start) * 1000
 
@@ -401,6 +539,7 @@ class FaceRecognitionPipeline:
             f"{'→ ' + match.employee_id if match else 'Unknown'} | "
             f"sim={sim_str} | "
             f"real={'n/a' if real_score is None else f'{real_score:.2f}'} | "
+            f"light={light_cond.value} | "
             f"{processing_time:.1f}ms"
         )
 
@@ -412,6 +551,9 @@ class FaceRecognitionPipeline:
             processing_time_ms=processing_time,
             aligned_face=face_embedding.aligned_face,
             real_score=real_score,
+            lighting_condition=light_cond,
+            roi_luma=roi_luma,
+            blur_score=blur_score,
         )
 
     def process_image(self, image_path: str) -> List[RecognitionResult]:

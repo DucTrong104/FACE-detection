@@ -13,6 +13,7 @@ from application.workers.kiosk_models import (
     PRIORITY_ZONE_WIDTH_RATIO,
     KioskFaceItem,
     KioskFaceStatus,
+    KioskLightingStatus,
     LivenessChallengeKind,
     LivenessPhase,
     LivenessSnapshot,
@@ -29,6 +30,7 @@ from application.workers.kiosk_models import (
 )
 from application.workers.kiosk_signals import KioskSignals
 from core.liveness import ChallengeType, LivenessChallenge
+from core.low_light import LightingCondition
 from core.pipeline import FrameResult, RecognitionResult, RecognitionStatus
 
 _STATUS_MAP = {
@@ -69,6 +71,27 @@ _CHALLENGE_MAP = {
     ChallengeType.TURN_RIGHT: LivenessChallengeKind.TURN_RIGHT,
     ChallengeType.MOVE_CLOSER: LivenessChallengeKind.MOVE_CLOSER,
 }
+
+_LIGHTING_MAP = {
+    LightingCondition.NORMAL: KioskLightingStatus.NORMAL,
+    LightingCondition.LOW_LIGHT: KioskLightingStatus.LOW_LIGHT,
+    LightingCondition.TOO_DARK: KioskLightingStatus.TOO_DARK,
+    LightingCondition.BLURRY: KioskLightingStatus.BLURRY,
+    LightingCondition.GLARE: KioskLightingStatus.GLARE,
+}
+
+
+def _to_kiosk_lighting(value: Any) -> KioskLightingStatus:
+    if isinstance(value, KioskLightingStatus):
+        return value
+    if isinstance(value, LightingCondition):
+        return _LIGHTING_MAP.get(value, KioskLightingStatus.NORMAL)
+    if isinstance(value, str):
+        norm = value.strip().lower()
+        for item in KioskLightingStatus:
+            if item.value == norm:
+                return item
+    return KioskLightingStatus.NORMAL
 
 
 def _map_service_error_code(
@@ -133,15 +156,21 @@ class KioskPriorityZoneSelector:
         self._candidate_id = None
         self._candidate_count = 0
 
-    def _find_tracked(self, results: List[RecognitionResult], now: float) -> Optional[RecognitionResult]:
+    def _find_tracked(
+        self,
+        results: List[RecognitionResult],
+        now: float,
+        low_light: bool = False,
+    ) -> Optional[RecognitionResult]:
         """Khuôn mặt vẫn ở đúng chỗ cũ nhưng quay nghiêng nên tạm thời không nhận ra danh tính."""
         if self.selected_id is None or self._last_bbox is None or now - self._last_seen_at > self.max_track_sec:
             return None
+        min_track_iou = 0.28 if low_light else 0.4
         best = max(results, key=lambda r: bbox_iou(self._last_bbox, r.detected_face.bbox), default=None)
         if (
             best is None
             or best.status not in _TRACKABLE_STATUSES
-            or bbox_iou(self._last_bbox, best.detected_face.bbox) < 0.4
+            or bbox_iou(self._last_bbox, best.detected_face.bbox) < min_track_iou
         ):
             return None
         return best
@@ -153,6 +182,7 @@ class KioskPriorityZoneSelector:
         frame_h: int,
         now: float = 0.0,
         track_turned_face: bool = False,
+        low_light: bool = False,
     ) -> Tuple[Optional[RecognitionResult], PriorityZoneState]:
         zone = compute_priority_zone_rect(
             frame_w=frame_w,
@@ -173,7 +203,8 @@ class KioskPriorityZoneSelector:
             self._candidate_id = None
             self._candidate_count = 0
             grace_holding = False
-            tracked = self._find_tracked(results, now) if track_turned_face else None
+            tracked = self._find_tracked(results, now, low_light=low_light) if track_turned_face else None
+            effective_grace = self.grace_frames + (2 if low_light else 0)
             if tracked is not None:
                 self.tracked_face = tracked
                 self._last_bbox = tracked.detected_face.bbox
@@ -181,7 +212,7 @@ class KioskPriorityZoneSelector:
                 grace_holding = True
             elif self.selected_id is not None:
                 self._missing_count += 1
-                if self._missing_count <= self.grace_frames:
+                if self._missing_count <= effective_grace:
                     grace_holding = True
                 else:
                     self.selected_id = None
@@ -192,7 +223,7 @@ class KioskPriorityZoneSelector:
                 eligible_count=0,
                 grace_holding=grace_holding,
                 missing_frames=self._missing_count if grace_holding else 0,
-                grace_frames=self.grace_frames,
+                grace_frames=effective_grace,
             )
 
         largest, best_area = max(eligible, key=lambda item: item[1])
@@ -376,6 +407,20 @@ class RecognitionWorker:
         error_code = _map_service_error_code(service_result, frame_result)
         error_detail = "" if error_code == WorkerErrorCode.NONE else (service_result.message or error_code.value)
 
+        frame_lighting = _to_kiosk_lighting(
+            getattr(frame_result, "lighting_condition", LightingCondition.NORMAL)
+            if frame_result is not None
+            else LightingCondition.NORMAL
+        )
+        ambient_luma = getattr(frame_result, "ambient_luma", None) if frame_result is not None else None
+        frame_roi_luma = getattr(frame_result, "roi_luma", None) if frame_result is not None else None
+        frame_blur = getattr(frame_result, "blur_score", None) if frame_result is not None else None
+        low_light_enhanced = bool(getattr(frame_result, "low_light_enhanced", False)) if frame_result is not None else False
+        is_low_light_frame = frame_lighting in (
+            KioskLightingStatus.LOW_LIGHT,
+            KioskLightingStatus.BLURRY,
+        )
+
         with self._state_lock:
             eval_now = now if now is not None else captured_at
             selected_face, pz_state = self._selector.select(
@@ -384,6 +429,23 @@ class RecognitionWorker:
                 frame_h,
                 now=eval_now,
                 track_turned_face=self._enable_liveness and self._liveness.in_progress,
+                low_light=is_low_light_frame,
+            )
+            active_face = selected_face if selected_face is not None else self._selector.tracked_face
+            eff_lighting = (
+                _to_kiosk_lighting(getattr(active_face, "lighting_condition", frame_lighting))
+                if active_face is not None
+                else frame_lighting
+            )
+            eff_roi_luma = (
+                getattr(active_face, "roi_luma", None)
+                if active_face is not None and getattr(active_face, "roi_luma", None) is not None
+                else frame_roi_luma
+            )
+            eff_blur = (
+                getattr(active_face, "blur_score", None)
+                if active_face is not None and getattr(active_face, "blur_score", None) is not None
+                else frame_blur
             )
             liveness_snapshot = self._evaluate_liveness_locked(
                 selected_face=selected_face,
@@ -391,6 +453,8 @@ class RecognitionWorker:
                 frame_h=frame_h,
                 now=eval_now,
                 tracked_face=self._selector.tracked_face,
+                lighting_status=eff_lighting,
+                roi_luma=eff_roi_luma,
             )
 
         zone = pz_state.zone
@@ -426,6 +490,11 @@ class RecognitionWorker:
             faces=face_items,
             priority_zone=pz_state,
             liveness=liveness_snapshot,
+            lighting_status=eff_lighting,
+            ambient_luma=ambient_luma,
+            roi_luma=eff_roi_luma,
+            blur_score=eff_blur,
+            low_light_enhanced=low_light_enhanced,
             error_code=error_code,
             error_detail=error_detail,
             raw_selected_face=selected_face,
@@ -438,6 +507,8 @@ class RecognitionWorker:
         frame_h: int,
         now: float,
         tracked_face: Optional[RecognitionResult] = None,
+        lighting_status: KioskLightingStatus = KioskLightingStatus.NORMAL,
+        roi_luma: Optional[float] = None,
     ) -> LivenessSnapshot:
         if not self._enable_liveness:
             return LivenessSnapshot(
@@ -482,6 +553,8 @@ class RecognitionWorker:
             now=now,
             real_score=face.real_score,
             identity_confirmed=selected_face is not None,
+            lighting_condition=lighting_status.value,
+            roi_luma=roi_luma,
         )
         if liv_state is None:
             snap = LivenessSnapshot(
@@ -494,7 +567,9 @@ class RecognitionWorker:
                 timed_out=False,
             )
         else:
-            if liv_state.passed:
+            if liv_state.too_dark:
+                phase = LivenessPhase.TOO_DARK
+            elif liv_state.passed:
                 phase = LivenessPhase.PASSED
             elif liv_state.locked:
                 phase = LivenessPhase.LOCKED
@@ -515,6 +590,8 @@ class RecognitionWorker:
                 passed=liv_state.passed,
                 timed_out=liv_state.timed_out,
                 wrong_turn=liv_state.wrong_turn,
+                too_dark=liv_state.too_dark,
+                low_light=liv_state.low_light,
                 step=liv_state.step,
                 total_steps=liv_state.total_steps,
             )

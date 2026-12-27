@@ -63,6 +63,38 @@ class LivenessPhase(str, Enum):
     RETURN_CENTER = "return_center"
     SPOOF_SUSPECTED = "spoof_suspected"
     LOCKED = "locked"
+    TOO_DARK = "too_dark"
+
+
+class KioskLightingStatus(str, Enum):
+    """Display-safe lighting/quality status exposed to Kiosk UI."""
+
+    NORMAL = "normal"
+    LOW_LIGHT = "low_light"
+    TOO_DARK = "too_dark"
+    BLURRY = "blurry"
+    GLARE = "glare"
+
+
+class AttendanceBlockReason(str, Enum):
+    """Structured reason explaining why check-in/check-out is currently blocked."""
+
+    NONE = "none"
+    CAMERA_NOT_READY = "camera_not_ready"
+    BACKEND_ERROR = "backend_error"
+    NO_FACE_IN_ZONE = "no_face_in_zone"
+    TOO_DARK = "too_dark"
+    BLURRY = "blurry"
+    LOW_QUALITY_FACE = "low_quality_face"
+    FACE_UNKNOWN = "face_unknown"
+    FACE_AMBIGUOUS = "face_ambiguous"
+    LIVENESS_PENDING = "liveness_pending"
+    LIVENESS_RETURN_CENTER = "liveness_return_center"
+    LIVENESS_SPOOF_SUSPECTED = "liveness_spoof_suspected"
+    LIVENESS_LOCKED = "liveness_locked"
+    LIVENESS_TIMED_OUT = "liveness_timed_out"
+    PENDING_CONFIRMATION = "pending_confirmation"
+    SUBMITTING = "submitting"
 
 
 class LivenessChallengeKind(str, Enum):
@@ -245,6 +277,8 @@ class LivenessSnapshot:
     passed: bool = False
     timed_out: bool = False
     wrong_turn: bool = False
+    too_dark: bool = False
+    low_light: bool = False
     step: int = 1
     total_steps: int = 1
 
@@ -282,6 +316,11 @@ class RecognitionPacket:
     faces: List[KioskFaceItem] = field(default_factory=list)
     priority_zone: Optional[PriorityZoneState] = None
     liveness: LivenessSnapshot = field(default_factory=LivenessSnapshot)
+    lighting_status: KioskLightingStatus = KioskLightingStatus.NORMAL
+    ambient_luma: Optional[float] = None
+    roi_luma: Optional[float] = None
+    blur_score: Optional[float] = None
+    low_light_enhanced: bool = False
     error_code: WorkerErrorCode = WorkerErrorCode.NONE
     error_detail: str = ""
     raw_selected_face: Any = field(default=None, repr=False)
@@ -335,6 +374,12 @@ class KioskUIState:
     last_result_timestamp: Optional[float] = None
     last_sequence_number: int = 0
     fps: float = 0.0
+    capture_fps: float = 0.0
+    lighting_status: KioskLightingStatus = KioskLightingStatus.NORMAL
+    block_reason: AttendanceBlockReason = AttendanceBlockReason.NO_FACE_IN_ZONE
+    ambient_luma: Optional[float] = None
+    roi_luma: Optional[float] = None
+    blur_score: Optional[float] = None
     require_liveness: bool = True
     is_submitting: bool = False
     state_version: int = 0

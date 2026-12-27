@@ -18,10 +18,12 @@ from PySide6.QtWidgets import (
 from application.controllers.kiosk_controller import KioskController
 from application.workers.kiosk_models import (
     AttendanceAction,
+    AttendanceBlockReason,
     AttendanceFeedback,
     AttendanceFeedbackStatus,
     CameraFramePayload,
     CameraState,
+    KioskLightingStatus,
     KioskUIState,
     LivenessPhase,
     PendingConfirmation,
@@ -34,11 +36,18 @@ _CAMERA_ERROR_CODES = frozenset({
     WorkerErrorCode.CAMERA_DISCONNECTED,
     WorkerErrorCode.CAMERA_IN_USE,
 })
+_DIM_LIGHTING_STATES = frozenset({
+    KioskLightingStatus.LOW_LIGHT,
+    KioskLightingStatus.TOO_DARK,
+    KioskLightingStatus.BLURRY,
+})
 from ui.components.status_badge import StatusBadge
 from ui.kiosk.camera_view import CameraViewportWidget
 from ui.kiosk.presentation import (
     format_action_label,
+    format_block_reason,
     format_feedback,
+    format_lighting_status,
     format_liveness_instruction,
     format_session_status,
     format_worker_error,
@@ -50,6 +59,9 @@ class KioskWindow(QWidget):
     """Attendance Kiosk view driven exclusively by `KioskController` signals & structured enums."""
 
     switch_to_admin = Signal()
+    # Hysteresis chống nhấp nháy màn hình khi bật/tắt đèn trợ sáng tự động
+    FILL_LIGHT_ON_STREAK = 4
+    FILL_LIGHT_OFF_STREAK = 10
 
     def __init__(
         self,
@@ -59,11 +71,18 @@ class KioskWindow(QWidget):
         feedback_duration_ms: int = 4000,
     ):
         super().__init__(parent)
+        self.setObjectName("KioskWindowRoot")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.controller = controller
         self._auto_start_on_show = bool(auto_start_on_show)
         self._feedback_duration_ms = max(500, int(feedback_duration_ms))
         self._shut_down = False
         self._last_state_version: int = -1
+        self._fill_light_auto_enabled: bool = bool(getattr(controller, "auto_fill_light", True))
+        self._fill_light_manual: Optional[bool] = None
+        self._fill_light_active: bool = False
+        self._low_light_streak: int = 0
+        self._normal_light_streak: int = 0
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 18, 24, 18)
@@ -80,8 +99,14 @@ class KioskWindow(QWidget):
         header.addStretch(1)
 
         self.clock_label = QLabel()
+        self.clock_label.setObjectName("ClockLabel")
         self.clock_label.setFont(get_metric_font(14))
         header.addWidget(self.clock_label)
+
+        self.fill_light_btn = QPushButton("Đèn trợ sáng màn hình")
+        self.fill_light_btn.setCheckable(True)
+        self.fill_light_btn.clicked.connect(self._on_fill_light_toggled)
+        header.addWidget(self.fill_light_btn)
 
         self.camera_toggle_btn = QPushButton("Bắt đầu Camera")
         self.camera_toggle_btn.clicked.connect(self._on_camera_toggle_clicked)
@@ -127,12 +152,23 @@ class KioskWindow(QWidget):
         side_layout.setContentsMargins(18, 18, 18, 18)
         side_layout.setSpacing(12)
 
-        # 1. Recognition status
+        # 1. Recognition status & lighting guidance
         rec_header = QLabel("Trạng thái nhận diện")
         rec_header.setObjectName("MutedLabel")
         side_layout.addWidget(rec_header)
         self.recognition_badge = StatusBadge("Đang chờ camera", level="info")
         side_layout.addWidget(self.recognition_badge)
+
+        self.lighting_badge = StatusBadge("Ánh sáng ổn định", level="success")
+        self.lighting_badge.setWordWrap(True)
+        self.lighting_badge.setVisible(False)
+        side_layout.addWidget(self.lighting_badge)
+
+        self.block_hint_label = QLabel("")
+        self.block_hint_label.setObjectName("MutedLabel")
+        self.block_hint_label.setWordWrap(True)
+        self.block_hint_label.setVisible(False)
+        side_layout.addWidget(self.block_hint_label)
 
         # 2. Employee info
         emp_header = QLabel("Thông tin nhân viên")
@@ -366,6 +402,60 @@ class KioskWindow(QWidget):
         else:
             self.start_kiosk()
 
+    @property
+    def fill_light_active(self) -> bool:
+        return self._fill_light_active
+
+    def set_fill_light_manual(self, enabled: Optional[bool]) -> None:
+        """Đặt chế độ đèn trợ sáng màn hình: True=Bật, False=Tắt, None=Tự động."""
+        self._fill_light_manual = enabled
+        if enabled is not None:
+            self._apply_fill_light(bool(enabled))
+        else:
+            self._apply_fill_light(self._low_light_streak >= self.FILL_LIGHT_ON_STREAK)
+
+    def _on_fill_light_toggled(self, checked: bool) -> None:
+        self.set_fill_light_manual(bool(checked))
+
+    def _update_auto_fill_light(self, lighting_status: KioskLightingStatus) -> None:
+        if lighting_status in _DIM_LIGHTING_STATES:
+            self._low_light_streak += 1
+            self._normal_light_streak = 0
+        else:
+            self._normal_light_streak += 1
+            self._low_light_streak = 0
+
+        if self._fill_light_manual is not None:
+            self._apply_fill_light(self._fill_light_manual)
+            return
+
+        if not self._fill_light_auto_enabled:
+            self._apply_fill_light(False)
+            return
+
+        if not self._fill_light_active and self._low_light_streak >= self.FILL_LIGHT_ON_STREAK:
+            self._apply_fill_light(True)
+        elif self._fill_light_active and self._normal_light_streak >= self.FILL_LIGHT_OFF_STREAK:
+            self._apply_fill_light(False)
+
+    def _apply_fill_light(self, active: bool) -> None:
+        flag = bool(active)
+        changed = flag != self._fill_light_active
+        self._fill_light_active = flag
+        self.camera_view.set_fill_light_active(flag)
+        self.fill_light_btn.blockSignals(True)
+        self.fill_light_btn.setChecked(flag)
+        self.fill_light_btn.setText("Đèn trợ sáng: BẬT" if flag else "Đèn trợ sáng màn hình")
+        self.fill_light_btn.blockSignals(False)
+        if changed:
+            if flag:
+                self.setStyleSheet(
+                    "QWidget#KioskWindowRoot { background-color: #F8FAFC; }"
+                    "QLabel#HeadingLabel, QLabel#ClockLabel { color: #0F172A; background: transparent; }"
+                )
+            else:
+                self.setStyleSheet("")
+
     def _on_reconnect_clicked(self) -> None:
         self.controller.reconnect_camera()
 
@@ -434,6 +524,28 @@ class KioskWindow(QWidget):
             require_liveness=state.require_liveness,
         )
         self.recognition_badge.set_status(rec_text, level=rec_level)
+
+        # Lighting status & auto screen fill-light with hysteresis
+        self._update_auto_fill_light(state.lighting_status)
+        if state.lighting_status != KioskLightingStatus.NORMAL:
+            light_text, light_level = format_lighting_status(state.lighting_status)
+            self.lighting_badge.set_status(light_text, level=light_level)
+            self.lighting_badge.setVisible(True)
+        else:
+            self.lighting_badge.setVisible(False)
+
+        block_text = format_block_reason(state.block_reason, state.liveness, state.require_liveness)
+        show_hint = bool(
+            block_text
+            and state.block_reason not in (
+                AttendanceBlockReason.NONE,
+                AttendanceBlockReason.NO_FACE_IN_ZONE,
+                AttendanceBlockReason.CAMERA_NOT_READY,
+                AttendanceBlockReason.LIVENESS_PENDING,
+            )
+        )
+        self.block_hint_label.setText(block_text if show_hint else "")
+        self.block_hint_label.setVisible(show_hint)
 
         # Selected employee info
         if state.selected_employee_id:

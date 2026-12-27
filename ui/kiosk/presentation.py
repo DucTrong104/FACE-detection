@@ -8,12 +8,14 @@ from typing import Tuple
 
 from application.workers.kiosk_models import (
     AttendanceAction,
+    AttendanceBlockReason,
     AttendanceFeedback,
     AttendanceFeedbackStatus,
     CameraState,
     CancelReason,
     KioskFaceItem,
     KioskFaceStatus,
+    KioskLightingStatus,
     KioskSessionState,
     LivenessChallengeKind,
     LivenessPhase,
@@ -89,9 +91,69 @@ def format_session_status(
         return ("Chờ xác nhận chấm công", "warning")
     if session_state == KioskSessionState.TRACKING:
         if require_liveness and liveness.phase != LivenessPhase.PASSED:
+            if liveness.phase == LivenessPhase.TOO_DARK or liveness.too_dark:
+                return ("Quá tối để xác thực khuôn mặt", "danger")
+            if liveness.phase == LivenessPhase.SPOOF_SUSPECTED:
+                return ("Chưa đạt kiểm tra người thật", "danger")
+            if liveness.phase == LivenessPhase.LOCKED:
+                return ("Tạm khóa xác thực", "danger")
             return ("Đang xác thực người thật", "info")
         return ("Sẵn sàng chấm công", "success")
     return ("Đưa khuôn mặt vào vùng ưu tiên", "info")
+
+
+def format_lighting_status(lighting: KioskLightingStatus) -> Tuple[str, str]:
+    """Return (vietnamese_guidance, badge_level) for the measured lighting/quality state."""
+    mapping = {
+        KioskLightingStatus.NORMAL: ("Ánh sáng ổn định", "success"),
+        KioskLightingStatus.LOW_LIGHT: ("Ánh sáng yếu — hãy quay mặt về phía màn hình", "warning"),
+        KioskLightingStatus.TOO_DARK: ("Quá tối để xác thực khuôn mặt — vui lòng bật thêm đèn", "danger"),
+        KioskLightingStatus.BLURRY: ("Ảnh hơi nhòe do thiếu sáng — giữ yên 1–2 giây", "warning"),
+        KioskLightingStatus.GLARE: ("Ngược sáng / chói lóa — tránh nguồn sáng chiếu thẳng", "warning"),
+    }
+    return mapping.get(lighting, ("Ánh sáng ổn định", "neutral"))
+
+
+def format_block_reason(
+    reason: AttendanceBlockReason,
+    liveness: LivenessSnapshot,
+    require_liveness: bool = True,
+) -> str:
+    """Return a concise Vietnamese explanation of why attendance cannot be submitted yet."""
+    if reason == AttendanceBlockReason.NONE:
+        return ""
+    if reason == AttendanceBlockReason.CAMERA_NOT_READY:
+        return "Camera chưa sẵn sàng."
+    if reason == AttendanceBlockReason.BACKEND_ERROR:
+        return "Hệ thống nhận diện đang gặp lỗi kết nối."
+    if reason == AttendanceBlockReason.NO_FACE_IN_ZONE:
+        return "Đưa khuôn mặt vào vùng ưu tiên để bắt đầu."
+    if reason == AttendanceBlockReason.TOO_DARK:
+        return "Quá tối để xác thực khuôn mặt — vui lòng bật thêm đèn hoặc bật Đèn trợ sáng màn hình."
+    if reason == AttendanceBlockReason.BLURRY:
+        return "Ảnh hơi nhòe do thiếu sáng — giữ yên 1–2 giây."
+    if reason == AttendanceBlockReason.LOW_QUALITY_FACE:
+        return "Chất lượng khuôn mặt chưa đủ — hãy nhìn thẳng và quay mặt về phía màn hình."
+    if reason == AttendanceBlockReason.FACE_UNKNOWN:
+        return "Chưa nhận diện được nhân viên — nhìn thẳng và giữ khoảng cách phù hợp."
+    if reason == AttendanceBlockReason.FACE_AMBIGUOUS:
+        return "Chưa xác định rõ danh tính — vui lòng giữ yên và nhìn thẳng."
+    if reason == AttendanceBlockReason.LIVENESS_RETURN_CENTER:
+        return "Hãy nhìn thẳng vào camera để hoàn tất xác thực."
+    if reason == AttendanceBlockReason.LIVENESS_SPOOF_SUSPECTED:
+        return "Chưa đạt kiểm tra người thật — hãy nhìn thẳng, bật thêm đèn hoặc bật Đèn trợ sáng."
+    if reason in (
+        AttendanceBlockReason.LIVENESS_PENDING,
+        AttendanceBlockReason.LIVENESS_LOCKED,
+        AttendanceBlockReason.LIVENESS_TIMED_OUT,
+    ):
+        text, _level = format_liveness_instruction(liveness, require_liveness)
+        return text
+    if reason == AttendanceBlockReason.PENDING_CONFIRMATION:
+        return "Nhấn 'Xác nhận' để hoàn tất chấm công."
+    if reason == AttendanceBlockReason.SUBMITTING:
+        return "Đang ghi nhận chấm công..."
+    return ""
 
 
 def format_liveness_instruction(liveness: LivenessSnapshot, require_liveness: bool) -> Tuple[str, str]:
@@ -99,6 +161,8 @@ def format_liveness_instruction(liveness: LivenessSnapshot, require_liveness: bo
     if not require_liveness:
         return ("Xác thực người thật: Tắt", "neutral")
 
+    if liveness.phase == LivenessPhase.TOO_DARK or liveness.too_dark:
+        return ("Quá tối để xác thực khuôn mặt — vui lòng bật thêm đèn", "danger")
     if liveness.phase == LivenessPhase.PASSED:
         return ("Xác thực người thật thành công", "success")
     if liveness.phase == LivenessPhase.TIMED_OUT:
