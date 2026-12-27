@@ -13,6 +13,12 @@ class AttendanceService:
     def __init__(self, resources: ResourceContainer):
         self._res = resources
 
+    def next_action(self, employee_id: str) -> ServiceResult[str]:
+        try:
+            return ServiceResult.success(self._res.db.next_action(employee_id))
+        except Exception as exc:
+            return ServiceResult.failure("DATABASE_ERROR", f"Lỗi đọc phiên chấm công: {exc}")
+
     def record_attendance(
         self,
         employee_id: str,

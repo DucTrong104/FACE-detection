@@ -206,6 +206,10 @@ class Config:
     # --- Chấm công ---
     # Phiên mở lâu hơn mức này được coi là quên check-out (không phải ca qua đêm).
     MAX_SHIFT_HOURS: float  = float(os.getenv("MAX_SHIFT_HOURS", 12))
+    # Số giây tối thiểu giữa hai lần chấm công của cùng một người
+    ATTENDANCE_COOLDOWN_SEC: int = max(1, int(os.getenv("ATTENDANCE_COOLDOWN_SEC", 300)))
+    # true: tự chọn vào/ra và ghi ngay sau khi xác thực người thật; false: phải bấm nút và xác nhận
+    AUTO_ATTENDANCE: bool   = os.getenv("AUTO_ATTENDANCE", "true").strip().lower() in ("1", "true", "yes", "on")
 
     # --- Chống giả mạo ---
     # Số lần quay đầu ngẫu nhiên liên tiếp phải làm đúng.

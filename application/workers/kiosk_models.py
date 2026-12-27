@@ -281,6 +281,8 @@ class LivenessSnapshot:
     low_light: bool = False
     step: int = 1
     total_steps: int = 1
+    turn_progress: float = 0.0
+    completed: Tuple[LivenessChallengeKind, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -382,4 +384,6 @@ class KioskUIState:
     blur_score: Optional[float] = None
     require_liveness: bool = True
     is_submitting: bool = False
+    auto_attendance: bool = False
+    already_recorded: bool = False
     state_version: int = 0

@@ -1,14 +1,18 @@
 """Hộp thoại chụp ảnh khuôn mặt từ camera để đăng ký nhân viên."""
 
-from typing import List, Optional
+from typing import List
 
 import numpy as np
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QImage, QPixmap
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from application.controllers.admin_controller import AdminController
 from ui.components.dialogs import show_confirm
+from ui.kiosk.camera_view import BOTTOM, LEFT, RIGHT, TOP, CameraViewportWidget
+
+# Mỗi ảnh chụp được làm sáng một phần tư vòng, theo đúng thứ tự thẳng, thẳng, trái, phải
+_CAPTURE_ARCS = (TOP, BOTTOM, LEFT, RIGHT)
+_CAPTURE_HINTS = {2: LEFT, 3: RIGHT}
 
 
 class CaptureDialog(QDialog):
@@ -24,24 +28,23 @@ class CaptureDialog(QDialog):
         self.images: List[np.ndarray] = []
         self._worker = None
 
-        self.setWindowTitle("Chụp ảnh từ camera")
+        self.setWindowTitle("Đăng ký khuôn mặt")
+        self.setObjectName("Kiosk")
         root = QVBoxLayout(self)
+        root.setContentsMargins(40, 28, 40, 24)
         root.setSpacing(12)
 
-        self.lbl_video = QLabel("Đang mở camera...")
-        self.lbl_video.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_video.setFixedSize(720, 405)
-        root.addWidget(self.lbl_video)
+        self.scan = CameraViewportWidget()
+        self.scan.setFixedSize(480, 480)
+        root.addWidget(self.scan, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        self.lbl_hint = QLabel("Nhìn thẳng vào camera")
-        self.lbl_hint.setObjectName("HeadingLabel")
+        self.lbl_hint = QLabel("Đang mở camera")
+        self.lbl_hint.setObjectName("KioskHeadline")
+        self.lbl_hint.setStyleSheet("font-size: 24px;")
         self.lbl_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_hint.setWordWrap(True)
+        self.lbl_hint.setMinimumHeight(64)
         root.addWidget(self.lbl_hint)
-
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 4)
-        self.bar.setFormat("Đã chụp %v/%m")
-        root.addWidget(self.bar)
 
         row = QHBoxLayout()
         row.addStretch(1)
@@ -72,14 +75,8 @@ class CaptureDialog(QDialog):
             self.images = list(worker.images)
 
     def _show_frame(self, payload) -> None:
-        rgb: Optional[np.ndarray] = payload.frame_rgb
-        if rgb is None or self._worker is None:
-            return
-        h, w = rgb.shape[:2]
-        image = QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888)
-        self.lbl_video.setPixmap(QPixmap.fromImage(image).scaled(
-            self.lbl_video.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-        ))
+        if self._worker is not None:
+            self.scan.update_frame(payload)
 
     def _show_error(self, message: str) -> None:
         self.lbl_hint.setText(f"Lỗi camera: {message}")
@@ -87,8 +84,11 @@ class CaptureDialog(QDialog):
     def _show_progress(self, progress) -> None:
         if self._worker is None:
             return
-        self.bar.setMaximum(progress.total)
-        self.bar.setValue(progress.captured)
+        self.scan.set_scan(
+            [(angle, 45.0, 1.0) for angle in _CAPTURE_ARCS[:progress.captured]],
+            hint=_CAPTURE_HINTS.get(progress.captured),
+            success=progress.done,
+        )
         self.lbl_hint.setText(progress.message)
         if not progress.done:
             return

@@ -592,6 +592,8 @@ class RecognitionWorker:
                 wrong_turn=liv_state.wrong_turn,
                 too_dark=liv_state.too_dark,
                 low_light=liv_state.low_light,
+                turn_progress=liv_state.turn_progress,
+                completed=tuple(_CHALLENGE_MAP[c] for c in liv_state.completed),
                 step=liv_state.step,
                 total_steps=liv_state.total_steps,
             )

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from application.controllers.admin_controller import AdminController
-from ui.components.data_table import DataTable
+from ui.components.data_table import DataTable, date_text
 from ui.components.status_badge import StatusBadge
 
 DEFAULT_PAGE_SIZE = 50
@@ -38,14 +38,14 @@ class AttendancePage(QWidget):
         self._query_done.connect(self._on_query_result)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setContentsMargins(36, 30, 36, 28)
         layout.setSpacing(14)
 
-        header = QLabel("Lịch sử chấm công")
+        header = QLabel("Chấm công")
         header.setObjectName("HeadingLabel")
         layout.addWidget(header)
 
-        desc = QLabel("Tra cứu lịch sử vào/ra (GMT+7), lọc theo khoảng ngày, từ khóa và phiên chưa Check-out.")
+        desc = QLabel("Giờ vào, giờ ra của từng người theo ngày.")
         desc.setObjectName("MutedLabel")
         layout.addWidget(desc)
 
@@ -57,29 +57,29 @@ class AttendancePage(QWidget):
         fl.setSpacing(8)
 
         self.edt_search = QLineEdit()
-        self.edt_search.setPlaceholderText("Tìm Mã NV / Họ tên...")
+        self.edt_search.setPlaceholderText("Tìm theo mã hoặc họ tên")
         self.edt_search.returnPressed.connect(self.apply_filters)
         fl.addWidget(self.edt_search, 1)
 
         today_q = QDate.fromString(self.controller.today_vn(), "yyyy-MM-dd")
 
-        fl.addWidget(QLabel("Từ ngày:"))
+        fl.addWidget(QLabel("Từ"))
         self.dt_start = QDateEdit(today_q)
         self.dt_start.setCalendarPopup(True)
-        self.dt_start.setDisplayFormat("yyyy-MM-dd")
+        self.dt_start.setDisplayFormat("dd/MM/yyyy")
         fl.addWidget(self.dt_start)
 
-        fl.addWidget(QLabel("Đến ngày:"))
+        fl.addWidget(QLabel("đến"))
         self.dt_end = QDateEdit(today_q)
         self.dt_end.setCalendarPopup(True)
-        self.dt_end.setDisplayFormat("yyyy-MM-dd")
+        self.dt_end.setDisplayFormat("dd/MM/yyyy")
         fl.addWidget(self.dt_end)
 
         self.chk_all_dates = QCheckBox("Tất cả ngày")
         self.chk_all_dates.toggled.connect(self._toggle_date_inputs)
         fl.addWidget(self.chk_all_dates)
 
-        self.chk_open_only = QCheckBox("Chưa Check-out")
+        self.chk_open_only = QCheckBox("Chưa ra")
         self.chk_open_only.toggled.connect(self.apply_filters)
         fl.addWidget(self.chk_open_only)
 
@@ -96,26 +96,27 @@ class AttendancePage(QWidget):
 
         # Status row
         status_row = QHBoxLayout()
-        self.lbl_status = QLabel("Sẵn sàng.")
+        self.lbl_status = QLabel("")
         self.lbl_status.setObjectName("MutedLabel")
         status_row.addWidget(self.lbl_status, 1)
-        self.badge_total = StatusBadge("0 bản ghi", level="info")
+        self.badge_total = StatusBadge("0 lượt", level="info")
         status_row.addWidget(self.badge_total)
         layout.addLayout(status_row)
 
         # Table
         self.table = DataTable(
-            ["Ngày", "Mã NV", "Họ và tên", "Check-in (GMT+7)", "Check-out (GMT+7)", "Thời gian làm", "Ghi chú"]
+            ["Ngày", "Mã nhân viên", "Họ và tên", "Giờ vào", "Giờ ra", "Thời gian làm", "Ghi chú"],
+            widths=[115, 130, None, 95, 95, 125, 150],
         )
         layout.addWidget(self.table, 1)
 
         # Pagination
         pager = QHBoxLayout()
-        self.btn_prev = QPushButton("◀ Trang trước")
+        self.btn_prev = QPushButton("Trang trước")
         self.btn_prev.clicked.connect(self.prev_page)
-        self.lbl_page = QLabel("Trang 1 / 1 (Tổng: 0)")
+        self.lbl_page = QLabel("Trang 1 trên 1")
         self.lbl_page.setObjectName("MutedLabel")
-        self.btn_next = QPushButton("Trang sau ▶")
+        self.btn_next = QPushButton("Trang sau")
         self.btn_next.clicked.connect(self.next_page)
         pager.addWidget(self.btn_prev)
         pager.addStretch(1)
@@ -162,7 +163,7 @@ class AttendancePage(QWidget):
 
     def refresh_data(self) -> None:
         if not self.controller.is_initialized:
-            self.lbl_status.setText("Hệ thống backend chưa khởi tạo.")
+            self.lbl_status.setText("Ứng dụng đang khởi động.")
             return
         start_d, end_d, search_q = self._get_filters()
         self.lbl_status.setText("Đang tải dữ liệu...")
@@ -193,20 +194,20 @@ class AttendancePage(QWidget):
         rows = []
         for r in records:
             co = r.get("check_out_vn") or "Chưa ra"
-            dur = r.get("work_duration") if r.get("check_out_vn") else "--"
+            dur = r.get("work_duration") if r.get("check_out_vn") else "–"
             rows.append((
-                r.get("date") or "",
+                date_text(r.get("date")),
                 r.get("employee_id") or "",
                 r.get("full_name") or "",
-                r.get("check_in_vn") or "--",
+                r.get("check_in_vn") or "–",
                 co,
                 dur,
                 r.get("note") or "",
             ))
         self.table.set_rows(rows)
 
-        self.lbl_page.setText(f"Trang {self.current_page} / {self.total_pages} (Tổng: {self.total_records})")
+        self.lbl_page.setText(f"Trang {self.current_page} trên {self.total_pages}")
         self.btn_prev.setEnabled(self.current_page > 1)
         self.btn_next.setEnabled(self.current_page < self.total_pages)
-        self.badge_total.set_status(f"{len(rows)} hiển thị / {self.total_records} tổng", "info")
-        self.lbl_status.setText("Đã cập nhật lịch sử chấm công.")
+        self.badge_total.set_status(f"{self.total_records} lượt", "info")
+        self.lbl_status.setText("")

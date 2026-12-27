@@ -64,6 +64,9 @@ def _coerce_action(action: Union[AttendanceAction, str]) -> Optional[AttendanceA
                 return item
     return None
 
+# Người vừa chấm công phải rời khung hình ít nhất chừng này giây mới được xét lượt mới
+_AUTO_REARM_SEC = 2.0
+
 
 class KioskController:
     """Sole orchestrator between `ui/kiosk/`, `application/workers/`, and `application/services/`.
@@ -92,6 +95,7 @@ class KioskController:
         auto_reconnect_camera: bool = False,
         max_camera_read_failures: int = 5,
         liveness_steps: Optional[int] = None,
+        auto_attendance: bool = False,
     ):
         if liveness_timeout_sec is None:
             liveness_timeout_sec = config.LIVENESS_TIMEOUT_SEC
@@ -101,6 +105,10 @@ class KioskController:
         self.attendance = AttendanceService(resources)
 
         self._require_liveness = bool(require_liveness)
+        self._auto_attendance = bool(auto_attendance)
+        # Người vừa được tự chấm công; phải rời khung hình rồi mới được xét lượt tiếp theo.
+        self._recorded_id: Optional[str] = None
+        self._recorded_seen_at: float = 0.0
         self._max_stale_sec = float(max_stale_sec)
         self._liveness_timeout_sec = float(liveness_timeout_sec)
 
@@ -367,6 +375,8 @@ class KioskController:
             blur_score=self._blur_score,
             require_liveness=self._require_liveness,
             is_submitting=self._is_submitting,
+            auto_attendance=self._auto_attendance,
+            already_recorded=selected_id is not None and selected_id == self._recorded_id,
             state_version=self._state_version,
         )
 
@@ -429,6 +439,7 @@ class KioskController:
         with self._lock:
             self._camera_state = CameraState.STOPPED
             self._pending_confirmation = None
+            self._recorded_id = None
             self.session.cancel()
             ui_state = self._build_ui_state_locked()
 
@@ -489,6 +500,7 @@ class KioskController:
         cur_time = now if now is not None else time.time()
         cancelled_reason: Optional[CancelReason] = None
         feedback_to_emit: Optional[AttendanceFeedback] = None
+        auto_employee: Optional[str] = None
 
         with self._lock:
             # 1. Reject out-of-order / duplicate sequence numbers
@@ -630,17 +642,80 @@ class KioskController:
                                 created_at=cur_time,
                             )
                             feedback_to_emit = self._feedback
+                            self._recorded_id = None
 
+                    if self._auto_attendance:
+                        auto_employee = self._step_auto_locked(selected_face, grace_holding, packet.timestamp)
                     ui_state = self._build_ui_state_locked()
 
         if cancelled_reason is not None:
             self._emit_cancellation(cancelled_reason, feedback_to_emit)
         self._emit_state(ui_state)
+        if auto_employee is not None:
+            self._auto_record(auto_employee, cur_time)
         return not stale_rejected
+
+    def _step_auto_locked(self, face: Any, grace_holding: bool, ts: float) -> Optional[str]:
+        """Trả về mã nhân viên cần tự chấm công ngay, hoặc None. Mỗi lượt đứng trước camera chỉ ghi một lần."""
+        current = face.employee_id if face is not None else None
+        if self._recorded_id is not None:
+            if current == self._recorded_id or (current is None and grace_holding):
+                self._recorded_seen_at = ts
+            elif current is not None or ts - self._recorded_seen_at >= _AUTO_REARM_SEC:
+                self._recorded_id = None
+        if current is None:
+            return None
+        if current == self._recorded_id:
+            if not self._is_submitting and self.session.state != SessionState.PENDING_CONFIRM:
+                # Đã ghi xong: không bắt quay đầu lại khi người đó còn đứng trước camera
+                self.session.set_liveness_passed(None)
+                self.recognition_worker.reset_liveness()
+                self._latest_liveness = LivenessSnapshot(
+                    phase=LivenessPhase.INACTIVE,
+                    employee_id=current,
+                    timeout_sec=self._liveness_timeout_sec,
+                )
+            return None
+        ready = (
+            self.session.state == SessionState.TRACKING
+            and not self._is_submitting
+            and (not self._require_liveness or self.session.liveness_passed_employee_id == current)
+        )
+        if not ready:
+            return None
+        self._recorded_id = current
+        self._recorded_seen_at = ts
+        return current
+
+    def _auto_record(self, employee_id: str, now: float) -> None:
+        """Tự chọn vào/ra rồi đi qua đúng đường xác nhận sẵn có (kiểm tra lại danh tính, vị trí, độ tươi)."""
+        res = self.attendance.next_action(employee_id)
+        started = (
+            res.ok
+            and self.request_attendance_intent(res.data, now=now)
+            and self.confirm_attendance_async()
+        )
+        if started:
+            return
+        feedback = None
+        with self._lock:
+            self._recorded_id = None
+            if not res.ok:
+                self._feedback = feedback = AttendanceFeedback(
+                    status=AttendanceFeedbackStatus.ERROR,
+                    employee_id=employee_id,
+                    error_code=res.error_code,
+                    message=res.message,
+                    created_at=now,
+                )
+        logger.warning(f"Chưa tự chấm công được cho {employee_id}: {res.message}")
+        if feedback is not None:
+            self.signals.attendance_completed.emit(feedback)
 
     def _cancel_pending_locked(self, reason: CancelReason, now: float) -> None:
         self.session.cancel()
         self._pending_confirmation = None
+        self._recorded_id = None
         self._feedback = AttendanceFeedback(
             status=AttendanceFeedbackStatus.CANCELLED,
             cancel_reason=reason,
@@ -888,6 +963,8 @@ class KioskController:
                     cancel_reason=CancelReason.NONE,
                     created_at=cur_time,
                 )
+            if feedback.status == AttendanceFeedbackStatus.ERROR:
+                self._recorded_id = None  # lỗi ghi: cho phép thử lại
             self._feedback = feedback
             ui_state = self._build_ui_state_locked()
 
@@ -968,6 +1045,7 @@ class KioskController:
                 timeout_sec=self._liveness_timeout_sec,
             )
             self._pending_confirmation = None
+            self._recorded_id = None
             self._feedback = AttendanceFeedback()
             self._lighting_status = KioskLightingStatus.NORMAL
             self._ambient_luma = None

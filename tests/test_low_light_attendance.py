@@ -32,6 +32,7 @@ from application.workers.kiosk_models import (
     CancelReason,
     KioskLightingStatus,
     KioskSessionState,
+    KioskUIState,
     LivenessPhase,
     LivenessSnapshot,
 )
@@ -50,10 +51,9 @@ from core.pipeline import FaceRecognitionPipeline, FrameResult, RecognitionResul
 from core.vector_store import SearchResult, VectorStore
 from ui.kiosk.kiosk_window import KioskWindow
 from ui.kiosk.presentation import (
+    describe_state,
     format_block_reason,
     format_lighting_status,
-    format_liveness_instruction,
-    format_session_status,
 )
 
 
@@ -465,9 +465,28 @@ class TestLowFpsResilienceAndKioskUX(unittest.TestCase):
         self.assertIn("chói", format_lighting_status(KioskLightingStatus.GLARE)[0])
 
         snap_dark = LivenessSnapshot(phase=LivenessPhase.TOO_DARK, too_dark=True)
-        self.assertIn("Quá tối", format_liveness_instruction(snap_dark, True)[0])
-        self.assertIn("Quá tối", format_session_status(CameraState.RUNNING, KioskSessionState.TRACKING, snap_dark, True)[0])
+        dark_scene = describe_state(
+            KioskUIState(
+                camera_state=CameraState.RUNNING,
+                session_state=KioskSessionState.TRACKING,
+                liveness=snap_dark,
+                lighting_status=KioskLightingStatus.TOO_DARK,
+                require_liveness=True,
+            )
+        )
+        self.assertIn("Quá tối", dark_scene.headline)
+        self.assertEqual(dark_scene.tone, "bad")
         self.assertIn("Quá tối", format_block_reason(AttendanceBlockReason.TOO_DARK, snap_dark, True))
+
+        low_scene = describe_state(
+            KioskUIState(
+                camera_state=CameraState.RUNNING,
+                session_state=KioskSessionState.IDLE,
+                lighting_status=KioskLightingStatus.LOW_LIGHT,
+            )
+        )
+        self.assertIn("Ánh sáng yếu", low_scene.detail)
+        self.assertEqual(low_scene.tone, "warn")
 
         # Verify KioskWindow fill-light hysteresis & manual toggle offscreen
         ctrl = KioskController(self.resources, require_liveness=True, liveness_steps=1)

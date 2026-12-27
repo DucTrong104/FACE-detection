@@ -53,6 +53,8 @@ class LivenessState:
     wrong_turn: bool = False
     too_dark: bool = False
     low_light: bool = False
+    turn_progress: float = 0.0  # 0..1, đã quay được bao nhiêu so với ngưỡng của bước hiện tại
+    completed: Tuple[ChallengeType, ...] = ()
 
 
 class LivenessChallenge:
@@ -119,6 +121,8 @@ class LivenessChallenge:
         self.initial_yaw: Optional[float] = None
         self.passed: bool = False
         self._steps_done: int = 0
+        self._completed: Tuple[ChallengeType, ...] = ()
+        self._turn_progress: float = 0.0
         self._await_center: bool = False
         self._steady_yaw: Optional[float] = None
         self._steady_since: float = 0.0
@@ -138,6 +142,8 @@ class LivenessChallenge:
         self.initial_yaw = None
         self.passed = False
         self._steps_done = 0
+        self._completed = ()
+        self._turn_progress = 0.0
         self._await_center = True
         self._steady_yaw = None
         self._wrong_since = None
@@ -169,6 +175,8 @@ class LivenessChallenge:
             prompt=prompt,
             step=min(self._steps_done + 1, self.required_steps),
             total_steps=self.required_steps,
+            turn_progress=self._turn_progress,
+            completed=self._completed,
             **kwargs,
         )
 
@@ -331,6 +339,10 @@ class LivenessChallenge:
             self._wrong_frames = 0
             remaining = self.timeout_sec
 
+        if yaw is not None and self.initial_yaw is not None:
+            turned = self._target_sign(self.challenge) * (yaw - self.initial_yaw) / self.yaw_threshold
+            self._turn_progress = float(np.clip(turned, 0.0, 1.0))
+
         if self._turned_wrong_way(yaw, cur_time, low_light=is_low_light):
             wrong = self._wrong_turns.get(employee_id, 0) + 1
             if wrong >= self.max_wrong_turns:
@@ -341,6 +353,8 @@ class LivenessChallenge:
 
         if self._check_completion(self.challenge, landmarks, face_h, frame_h, yaw_ratio=yaw):
             self._steps_done += 1
+            self._completed += (self.challenge,)
+            self._turn_progress = 0.0
             if self._steps_done >= self.required_steps:
                 return self._finish(
                     remaining,

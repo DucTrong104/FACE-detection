@@ -80,8 +80,8 @@ class TestAdminUIPhase2(unittest.TestCase):
 
             dash = win.admin_window.pages["dashboard"]
             dash.refresh_data()
-            self.assertEqual(dash.card_total_emp._value_label.text(), "N/A")
-            self.assertIn("Lỗi", dash.badge_qdrant.text())
+            self.assertFalse(dash.notice.isHidden())
+            self.assertIn("Qdrant", dash.lbl_notice.text())
 
             emp_page = win.admin_window.pages["employees"]
             emp_page.refresh_data()
@@ -213,7 +213,7 @@ class TestAdminUIPhase2(unittest.TestCase):
             self.assertTrue(done_evt.is_set())
             res.initialize.assert_called_once()
             self.assertIsNone(win.kiosk_controller.get_ui_state().backend_error)
-            self.assertEqual(win.admin_window.pages["dashboard"].card_system._value_label.text(), "Sẵn sàng")
+            self.assertNotIn("khởi động", win.admin_window.pages["dashboard"].lbl_summary.text())
         finally:
             win.close()
 
