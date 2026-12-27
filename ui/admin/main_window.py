@@ -41,6 +41,7 @@ class AdminWindow(QWidget):
         for key, _label in ADMIN_ROUTES:
             self.stack.addWidget(self.pages[key])
         right_layout.addWidget(self.stack, 1)
+        self.pages["employees"].open_kiosk.connect(self.switch_to_kiosk.emit)
 
         root.addWidget(right, 1)
 

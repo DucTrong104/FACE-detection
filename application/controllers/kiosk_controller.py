@@ -81,7 +81,7 @@ class KioskController:
         require_liveness: bool = True,
         max_stale_sec: float = 1.5,
         min_iou: float = 0.25,
-        liveness_timeout_sec: float = 8.0,
+        liveness_timeout_sec: Optional[float] = None,
         grace_frames: int = 3,
         switch_frames: int = 3,
         area_ratio: float = 1.25,
@@ -90,6 +90,8 @@ class KioskController:
         max_camera_read_failures: int = 5,
         liveness_steps: Optional[int] = None,
     ):
+        if liveness_timeout_sec is None:
+            liveness_timeout_sec = config.LIVENESS_TIMEOUT_SEC
         self.resources = resources
         self.system = SystemService(resources)
         self.recognition = RecognitionService(resources)

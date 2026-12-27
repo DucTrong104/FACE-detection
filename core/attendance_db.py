@@ -26,6 +26,7 @@ import math
 import sqlite3
 import os
 import unicodedata
+import uuid
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
@@ -120,7 +121,10 @@ def _resolve_last_event_time(row: sqlite3.Row, fallback_date: str) -> Optional[d
 class AttendanceDB:
     """Quản lý toàn bộ thao tác chấm công với SQLite."""
 
-    def __init__(self, db_path: str = _DEFAULT_DB):
+    # Trạng thái đồng bộ của một dòng chấm công (cột sync_status)
+    #   NULL: chỉ có ở máy này · pending: chờ gửi · synced: khớp máy chủ · rejected: máy chủ từ chối
+    def __init__(self, db_path: str = _DEFAULT_DB, sync_enabled: Optional[bool] = None):
+        self.sync_enabled = config.SYNC_ENABLED if sync_enabled is None else bool(sync_enabled)
         self.db_path = os.path.abspath(db_path)
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         self._init_db()
@@ -152,6 +156,7 @@ class AttendanceDB:
                 "CREATE INDEX IF NOT EXISTS idx_emp_date "
                 "ON attendance(employee_id, date)"
             )
+            self._init_sync_schema(conn)
             # Gỡ bỏ unique index cũ (1 dòng/ngày) để hỗ trợ nhiều phiên/ngày mà không mất dữ liệu cũ
             conn.execute("DROP INDEX IF EXISTS idx_unique_emp_date")
             # Chỉ đảm bảo không có 2 phiên đang mở cùng lúc cho cùng 1 nhân viên (nếu dữ liệu cũ hợp lệ)
@@ -167,6 +172,50 @@ class AttendanceDB:
                     "WHERE check_out IS NULL OR check_out = 'unknown'"
                 )
         logger.debug(f"AttendanceDB sẵn sàng: {self.db_path}")
+
+    @staticmethod
+    def _init_sync_schema(conn: sqlite3.Connection) -> None:
+        """Cột và bảng phục vụ đồng bộ. Chỉ thêm, không sửa dữ liệu cũ."""
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(attendance)")}
+        for name in ("session_uid", "employee_uuid", "sync_status"):
+            if name not in columns:
+                conn.execute(f"ALTER TABLE attendance ADD COLUMN {name} TEXT")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_session_uid ON attendance(session_uid)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS attendance_outbox (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id      TEXT NOT NULL UNIQUE,
+                session_uid   TEXT NOT NULL,
+                employee_id   TEXT NOT NULL,
+                employee_uuid TEXT,
+                event_type    TEXT NOT NULL,
+                occurred_at   TEXT NOT NULL,
+                status        TEXT NOT NULL DEFAULT 'pending',
+                reason        TEXT NOT NULL DEFAULT ''
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS sync_employees (
+                employee_uuid   TEXT PRIMARY KEY,
+                employee_id     TEXT NOT NULL,
+                full_name       TEXT NOT NULL,
+                status          TEXT NOT NULL,
+                generation_id   TEXT,
+                central_version INTEGER NOT NULL DEFAULT 0,
+                reason          TEXT NOT NULL DEFAULT '',
+                updated_at      TEXT NOT NULL
+            )
+        """)
+        conn.execute("CREATE TABLE IF NOT EXISTS sync_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+
+    @staticmethod
+    def _enqueue_event(conn, event_id, session_uid, employee_id, employee_uuid, event_type, occurred_at) -> None:
+        conn.execute(
+            "INSERT OR IGNORE INTO attendance_outbox "
+            "(event_id, session_uid, employee_id, employee_uuid, event_type, occurred_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (event_id, session_uid, employee_id, employee_uuid, event_type,
+             occurred_at.astimezone(timezone.utc).isoformat()),
+        )
 
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10.0)
@@ -205,6 +254,7 @@ class AttendanceDB:
         employee_id: str,
         full_name: str,
         action_mode: str = "auto",
+        employee_uuid: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Ghi nhận một lần nhận diện thành công với SQLite transaction an toàn.
@@ -213,6 +263,10 @@ class AttendanceDB:
             employee_id: Mã nhân viên.
             full_name: Họ tên nhân viên.
             action_mode: "auto" (mặc định), "check_in", hoặc "check_out".
+            employee_uuid: Định danh dùng khi đồng bộ (có thể bỏ trống, bộ đồng bộ sẽ tự tra).
+
+        Khi bật đồng bộ, sự kiện được ghi vào attendance_outbox trong CÙNG transaction,
+        nên không bao giờ có chấm công đã lưu mà quên gửi, hoặc ngược lại.
 
         Returns dict với các key:
           action        : "check_in" | "check_out" | "ignored" | "rejected" | "error"
@@ -248,7 +302,8 @@ class AttendanceDB:
                             open_row = candidate_open
 
                 latest_row = conn.execute(
-                    "SELECT * FROM attendance WHERE employee_id=? ORDER BY id DESC LIMIT 1",
+                    # Theo giờ thay vì id: phiên từ máy khác có thể được thêm vào muộn hơn
+                    "SELECT * FROM attendance WHERE employee_id=? ORDER BY date DESC, check_in DESC, id DESC LIMIT 1",
                     (employee_id,)
                 ).fetchone()
 
@@ -309,11 +364,17 @@ class AttendanceDB:
                         )
 
                     ci_str = now_vn.strftime("%H:%M:%S")
+                    session_uid = str(uuid.uuid4())
                     conn.execute(
-                        "INSERT INTO attendance (employee_id, full_name, check_in, check_out, date) "
-                        "VALUES (?, ?, ?, 'unknown', ?)",
-                        (employee_id, full_name, ci_str, today_vn)
+                        "INSERT INTO attendance (employee_id, full_name, check_in, check_out, date, "
+                        "session_uid, employee_uuid, sync_status) VALUES (?, ?, ?, 'unknown', ?, ?, ?, ?)",
+                        (employee_id, full_name, ci_str, today_vn, session_uid, employee_uuid,
+                         "pending" if self.sync_enabled else None)
                     )
+                    if self.sync_enabled:
+                        self._enqueue_event(
+                            conn, session_uid, session_uid, employee_id, employee_uuid, "check_in", now_utc
+                        )
                     logger.info(f"CHECK_IN  {full_name} ({employee_id}) lúc {ci_str}")
                     msg = f"Vào làm: {ci_str}"
                     if stale_rows:
@@ -375,6 +436,19 @@ class AttendanceDB:
                     conn.execute(
                         "UPDATE attendance SET check_out=?, work_seconds=? WHERE id=?",
                         (co_str, work_sec, open_row["id"])
+                    )
+                if self.sync_enabled:
+                    session_uid = open_row["session_uid"] or str(uuid.uuid4())
+                    emp_uuid = employee_uuid or open_row["employee_uuid"]
+                    if open_row["sync_status"] is None:
+                        # Check-in từ trước khi bật đồng bộ: gửi kèm để phiên có đủ hai đầu
+                        self._enqueue_event(conn, session_uid, session_uid, employee_id, emp_uuid, "check_in", ci_vn)
+                    self._enqueue_event(
+                        conn, str(uuid.uuid4()), session_uid, employee_id, emp_uuid, "check_out", now_utc
+                    )
+                    conn.execute(
+                        "UPDATE attendance SET session_uid=?, employee_uuid=?, sync_status='pending' WHERE id=?",
+                        (session_uid, emp_uuid, open_row["id"])
                     )
                 logger.info(
                     f"CHECK_OUT {full_name} ({employee_id}) | "

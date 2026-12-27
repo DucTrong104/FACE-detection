@@ -140,6 +140,9 @@ class EmployeeService:
                     outcome.message,
                     data=payload,
                 )
+            sync = getattr(self._res, "sync", None)
+            if sync is not None:
+                sync.notify()
             return ServiceResult.success(payload, message=outcome.message)
         except Exception as exc:
             return ServiceResult.failure("REGISTRATION_ERROR", f"Lỗi đăng ký nhân viên: {exc}")
@@ -171,6 +174,10 @@ class EmployeeService:
             return ServiceResult.failure("INVALID_EMPLOYEE_ID", msg_id)
         norm_id = normalize_employee_id(employee_id)
         try:
+            sync = getattr(self._res, "sync", None)
+            if sync is not None:
+                # Ghi ý định trước khi xóa, để mất điện giữa chừng vẫn vô hiệu hóa được trên mọi máy
+                sync.request_disable(norm_id)
             with self._res.qdrant_lock:
                 del_vecs, del_imgs = self._res.pipeline.delete_employee_data(norm_id, data_dir=data_dir)
             if del_vecs == 0 and not del_imgs:

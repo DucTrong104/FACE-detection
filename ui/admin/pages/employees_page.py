@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from application.controllers.admin_controller import AdminController
 from application.services.models import EmployeeSummary
+from ui.admin.pages.capture_dialog import CaptureDialog
 from ui.components.data_table import DataTable
 from ui.components.dialogs import show_confirm, show_error, show_info, show_warning
 from ui.components.status_badge import StatusBadge
@@ -41,11 +42,13 @@ class EmployeeFormDialog(QDialog):
         super().__init__(parent)
         self.controller = controller
         self.mode = mode  # "create" | "replace"
+        self.open_kiosk_requested = False
         self.image_paths: List[str] = []
+        self.captured_images: list = []
 
         is_replace = mode == "replace"
         self.setWindowTitle("Thay thế dữ liệu khuôn mặt" if is_replace else "Thêm nhân viên mới")
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(580)
 
         root = QVBoxLayout(self)
         root.setSpacing(12)
@@ -72,6 +75,10 @@ class EmployeeFormDialog(QDialog):
         img_header = QHBoxLayout()
         img_header.addWidget(QLabel("Ảnh khuôn mặt đăng ký:"))
         img_header.addStretch(1)
+        self.btn_camera = QPushButton("Chụp từ camera")
+        self.btn_camera.setProperty("variant", "primary")
+        self.btn_camera.clicked.connect(self._capture_from_camera)
+        img_header.addWidget(self.btn_camera)
         self.btn_pick = QPushButton("Chọn ảnh...")
         self.btn_pick.clicked.connect(self._pick_images)
         img_header.addWidget(self.btn_pick)
@@ -120,30 +127,50 @@ class EmployeeFormDialog(QDialog):
             if f not in self.image_paths:
                 self.image_paths.append(f)
                 self.lst_images.addItem(Path(f).name)
-        self.lbl_img_count.setText(f"Đã chọn {len(self.image_paths)} ảnh.")
+        self._update_count()
+
+    def _capture_from_camera(self) -> None:
+        if not self.controller.is_initialized:
+            show_warning(self, "Chưa sẵn sàng", "Hệ thống đang khởi động, hãy thử lại sau vài giây.")
+            return
+        dlg = CaptureDialog(self.controller, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._clear_images()
+        self.captured_images = dlg.images
+        for i in range(len(self.captured_images)):
+            self.lst_images.addItem(f"Ảnh từ camera {i + 1}")
+        self._update_count()
+
+    def _update_count(self) -> None:
+        total = len(self.image_paths) + len(self.captured_images)
+        self.lbl_img_count.setText(f"Đã có {total} ảnh." if total else "Chưa có ảnh nào.")
+
+    def _set_busy(self, busy: bool) -> None:
+        for btn in (self.btn_submit, self.btn_cancel, self.btn_pick, self.btn_camera, self.btn_clear_imgs):
+            btn.setEnabled(not busy)
 
     def _clear_images(self) -> None:
         self.image_paths.clear()
+        self.captured_images = []
         self.lst_images.clear()
-        self.lbl_img_count.setText("Chưa chọn ảnh nào.")
+        self._update_count()
 
     def _submit(self) -> None:
         raw_id = self.edt_id.text()
         name = self.edt_name.text().strip()
-        sample_count = max(1, len(self.image_paths))
+        sample_count = max(1, len(self.image_paths) + len(self.captured_images))
 
         val_res = self.controller.validate_employee_input(raw_id, name, samples=sample_count)
         if not val_res.ok:
             show_warning(self, "Thông tin không hợp lệ", val_res.message)
             return
 
-        if not self.image_paths:
-            show_warning(self, "Thiếu ảnh mẫu", "Vui lòng chọn ít nhất 1 ảnh khuôn mặt.")
+        if not self.image_paths and not self.captured_images:
+            show_warning(self, "Thiếu ảnh mẫu", "Hãy bấm 'Chụp từ camera' hoặc chọn ít nhất 1 ảnh khuôn mặt.")
             return
 
-        self.btn_submit.setEnabled(False)
-        self.btn_cancel.setEnabled(False)
-        self.btn_pick.setEnabled(False)
+        self._set_busy(True)
         self.lbl_img_count.setText("Đang xử lý ảnh và lưu dữ liệu...")
 
         self.controller.register_employee_async(
@@ -153,16 +180,19 @@ class EmployeeFormDialog(QDialog):
             callback=self._save_done.emit,
             min_samples=1,
             replace_existing=(self.mode == "replace"),
+            captured_images=list(self.captured_images),
         )
 
     def _on_save_done(self, res) -> None:
-        self.btn_submit.setEnabled(True)
-        self.btn_cancel.setEnabled(True)
-        self.btn_pick.setEnabled(True)
-        self.lbl_img_count.setText(f"Đã chọn {len(self.image_paths)} ảnh.")
+        self._set_busy(False)
+        self._update_count()
 
         if res.ok:
-            show_info(self, "Thành công", res.message or "Cập nhật nhân viên thành công.")
+            self.open_kiosk_requested = show_confirm(
+                self,
+                "Thành công",
+                (res.message or "Cập nhật nhân viên thành công.") + "\n\nMở màn hình chấm công để thử ngay?",
+            )
             self.accept()
         else:
             show_error(self, "Thất bại", res.message or "Không thể lưu dữ liệu nhân viên.")
@@ -211,6 +241,7 @@ class EmployeesPage(QWidget):
     """Trang quản lý nhân viên: tìm kiếm, thêm mới, thay thế khuôn mặt, xem chi tiết, xóa."""
 
     route_key = "employees"
+    open_kiosk = Signal()
 
     def __init__(self, controller: AdminController, parent=None):
         super().__init__(parent)
@@ -314,9 +345,13 @@ class EmployeesPage(QWidget):
         self.badge_count.set_status(f"{len(filtered)} / {len(self._all_employees)} nhân viên", "info")
 
     def _open_add_dialog(self) -> None:
-        dlg = EmployeeFormDialog(self.controller, mode="create", parent=self)
+        self._run_form(EmployeeFormDialog(self.controller, mode="create", parent=self))
+
+    def _run_form(self, dlg: EmployeeFormDialog) -> None:
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.refresh_data()
+            if dlg.open_kiosk_requested:
+                self.open_kiosk.emit()
 
     def _open_replace_dialog(self) -> None:
         emp = self._selected_employee()
@@ -330,8 +365,7 @@ class EmployeesPage(QWidget):
             full_name=emp.full_name,
             parent=self,
         )
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            self.refresh_data()
+        self._run_form(dlg)
 
     def _open_detail_dialog(self) -> None:
         emp = self._selected_employee()

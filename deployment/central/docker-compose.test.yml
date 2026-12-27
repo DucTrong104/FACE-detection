@@ -1,0 +1,19 @@
+# PostgreSQL + Qdrant tạm cho kiểm thử, dữ liệu nằm trong RAM và mất khi tắt.
+name: chamcong-test
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: central, POSTGRES_PASSWORD: central, POSTGRES_DB: central }
+    ports: ["127.0.0.1:5433:5432"]
+    tmpfs: ["/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U central -d central"]
+      interval: 2s
+      retries: 30
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.1
+    environment: { QDRANT__TELEMETRY_DISABLED: "true" }
+    ports: ["127.0.0.1:6335:6333"]
+    tmpfs: ["/qdrant/storage"]
