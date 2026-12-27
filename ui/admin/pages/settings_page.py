@@ -27,14 +27,14 @@ class SettingsPage(QWidget):
         self.controller = controller
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setContentsMargins(36, 30, 36, 28)
         layout.setSpacing(16)
 
-        header = QLabel("Cài đặt & Sao lưu")
+        header = QLabel("Cài đặt")
         header.setObjectName("HeadingLabel")
         layout.addWidget(header)
 
-        desc = QLabel("Thông tin đường dẫn lưu trữ dữ liệu, cấu hình camera và sao lưu cơ sở dữ liệu SQLite.")
+        desc = QLabel("Nơi lưu dữ liệu, camera đang dùng và bản sao lưu chấm công.")
         desc.setObjectName("MutedLabel")
         layout.addWidget(desc)
 
@@ -45,14 +45,14 @@ class SettingsPage(QWidget):
         form.setContentsMargins(18, 16, 18, 16)
         form.setSpacing(10)
         cfg = self.controller.get_runtime_config()
-        form.addRow("Thư mục dữ liệu (DATA_DIR):", QLabel(cfg["data_dir"]))
-        form.addRow("Qdrant Mode:", QLabel(cfg["qdrant_mode"]))
-        form.addRow("Qdrant Local Path:", QLabel(cfg["qdrant_local_path"]))
-        form.addRow("Qdrant Collection:", QLabel(cfg["qdrant_collection"]))
-        form.addRow("Thư mục model (MODEL_DIR):", QLabel(cfg["model_dir"]))
-        form.addRow("Thư mục log (LOGS_DIR):", QLabel(cfg["logs_dir"]))
-        form.addRow("Nguồn Camera:", QLabel(cfg["camera_source"]))
-        form.addRow("Độ phân giải Camera:", QLabel(f"{cfg['frame_width']} × {cfg['frame_height']}"))
+        form.addRow("Thư mục dữ liệu", QLabel(cfg["data_dir"]))
+        form.addRow("Kiểu lưu khuôn mặt", QLabel(cfg["qdrant_mode"]))
+        form.addRow("Thư mục khuôn mặt", QLabel(cfg["qdrant_local_path"]))
+        form.addRow("Tên bộ dữ liệu", QLabel(cfg["qdrant_collection"]))
+        form.addRow("Thư mục mô hình", QLabel(cfg["model_dir"]))
+        form.addRow("Thư mục nhật ký", QLabel(cfg["logs_dir"]))
+        form.addRow("Camera", QLabel(cfg["camera_source"]))
+        form.addRow("Độ phân giải", QLabel(f"{cfg['frame_width']} × {cfg['frame_height']}"))
         layout.addWidget(card)
 
         # Backup card
@@ -61,13 +61,13 @@ class SettingsPage(QWidget):
         bl = QHBoxLayout(backup_card)
         bl.setContentsMargins(16, 14, 16, 14)
         info_box = QVBoxLayout()
-        info_box.addWidget(QLabel("Sao lưu cơ sở dữ liệu chấm công (SQLite)"))
-        self.lbl_backup = QLabel("Tạo bản sao dự phòng an toàn cho file attendance.db.")
+        info_box.addWidget(QLabel("Sao lưu chấm công"))
+        self.lbl_backup = QLabel("Tạo một bản sao dữ liệu chấm công vào thư mục bạn chọn.")
         self.lbl_backup.setObjectName("MutedLabel")
         info_box.addWidget(self.lbl_backup)
         bl.addLayout(info_box, 1)
 
-        self.btn_backup = QPushButton("Sao lưu ngay...")
+        self.btn_backup = QPushButton("Sao lưu")
         self.btn_backup.setProperty("variant", "primary")
         self.btn_backup.clicked.connect(self._backup_now)
         bl.addWidget(self.btn_backup)

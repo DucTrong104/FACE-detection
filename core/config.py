@@ -206,6 +206,10 @@ class Config:
     # --- Chấm công ---
     # Phiên mở lâu hơn mức này được coi là quên check-out (không phải ca qua đêm).
     MAX_SHIFT_HOURS: float  = float(os.getenv("MAX_SHIFT_HOURS", 12))
+    # Số giây tối thiểu giữa hai lần chấm công của cùng một người
+    ATTENDANCE_COOLDOWN_SEC: int = max(1, int(os.getenv("ATTENDANCE_COOLDOWN_SEC", 300)))
+    # true: tự chọn vào/ra và ghi ngay sau khi xác thực người thật; false: phải bấm nút và xác nhận
+    AUTO_ATTENDANCE: bool   = os.getenv("AUTO_ATTENDANCE", "true").strip().lower() in ("1", "true", "yes", "on")
 
     # --- Chống giả mạo ---
     # Số lần quay đầu ngẫu nhiên liên tiếp phải làm đúng.
@@ -216,6 +220,18 @@ class Config:
         "1", "true", "yes", "on"
     )
     ANTISPOOF_THRESHOLD: float = float(os.getenv("ANTISPOOF_THRESHOLD", 0.5))
+
+    # --- Tối ưu phòng tối / ánh sáng yếu ---
+    LOW_LIGHT_ENHANCE_ENABLED: bool = os.getenv("LOW_LIGHT_ENHANCE_ENABLED", "true").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
+    LOW_LIGHT_LUMA_THRESHOLD: float = float(os.getenv("LOW_LIGHT_LUMA_THRESHOLD", 68.0))
+    TOO_DARK_LUMA_THRESHOLD: float = float(os.getenv("TOO_DARK_LUMA_THRESHOLD", 18.0))
+    LOW_LIGHT_TARGET_LUMA: float = float(os.getenv("LOW_LIGHT_TARGET_LUMA", 105.0))
+    LOW_LIGHT_CLAHE_CLIP: float = float(os.getenv("LOW_LIGHT_CLAHE_CLIP", 1.8))
+    KIOSK_FILL_LIGHT_AUTO: bool = os.getenv("KIOSK_FILL_LIGHT_AUTO", "true").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
 
     # --- Đồng bộ với máy chủ trung tâm (docs/central_sync.md) ---
     SYNC_ENABLED: bool      = os.getenv("SYNC_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")

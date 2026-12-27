@@ -14,7 +14,7 @@ if str(BASE_DIR) not in sys.path:
 
 from application.resources.resource_container import ResourceContainer
 from ui.admin.pages.placeholders import ADMIN_ROUTES
-from ui.app import create_application, load_dark_stylesheet
+from ui.app import create_application, load_stylesheet
 from ui.components import DataTable, StatCard, StatusBadge
 
 
@@ -27,8 +27,8 @@ class TestUIFoundationSmoke(unittest.TestCase):
         app, window = create_application(argv=[], resources=mock_resources, initial_mode="admin")
         try:
             # Theme loaded & applied
-            qss = load_dark_stylesheet()
-            self.assertIn("#0B1120", qss)
+            qss = load_stylesheet()
+            self.assertIn("#135C46", qss)
             self.assertTrue(bool(app.styleSheet()))
             self.assertNotIn("OLPAI", window.windowTitle())
 

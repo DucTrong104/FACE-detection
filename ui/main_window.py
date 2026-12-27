@@ -2,7 +2,7 @@
 
 from typing import Optional
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QDialog, QMainWindow, QStackedWidget
 
@@ -10,6 +10,7 @@ from application.controllers.admin_controller import AdminController
 from application.controllers.kiosk_controller import KioskController
 from application.resources.resource_container import ResourceContainer
 from application.services.auth_service import AdminAuthService
+from core.config import config
 from ui.admin.main_window import AdminWindow
 from ui.components.auth_dialog import AdminAuthDialog
 from ui.kiosk.kiosk_window import KioskWindow
@@ -37,12 +38,15 @@ class MainWindow(QMainWindow):
         self.resize(1200, 760)
 
         self.admin_controller = AdminController(resources)
-        self.kiosk_controller = KioskController(resources)
+        self.kiosk_controller = KioskController(resources, auto_attendance=config.AUTO_ATTENDANCE)
 
         self.stack = QStackedWidget()
         self.admin_window = AdminWindow(self.admin_controller)
         self.kiosk_window = KioskWindow(self.kiosk_controller)
 
+        for view in (self.admin_window, self.kiosk_window):
+            # Nhận tiêu điểm thay cho nút đầu tiên, tránh phím Enter hay phím cách bấm nhầm
+            view.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.stack.addWidget(self.admin_window)
         self.stack.addWidget(self.kiosk_window)
         self.setCentralWidget(self.stack)
@@ -66,10 +70,7 @@ class MainWindow(QMainWindow):
             return
 
         self._backend_startup_in_flight = True
-        dash = self.admin_window.pages.get("dashboard")
-        if dash is not None and hasattr(dash, "lbl_health_msg"):
-            dash.card_system.set_value("Đang tải", "Khởi tạo backend...")
-            dash.lbl_health_msg.setText("Đang khởi tạo SQLite, Qdrant và mô hình AI...")
+        self.admin_window.pages["dashboard"].show_starting()
 
         self.admin_controller.startup_async(self._emit_backend_ready)
 
@@ -92,10 +93,7 @@ class MainWindow(QMainWindow):
                 self.kiosk_window.start_when_visible()
         else:
             msg = getattr(res, "message", None) or "Không thể khởi tạo backend."
-            dash = self.admin_window.pages.get("dashboard")
-            if dash is not None and hasattr(dash, "lbl_health_msg"):
-                dash.card_system.set_value("Lỗi", "Khởi tạo thất bại")
-                dash.lbl_health_msg.setText(msg)
+            self.admin_window.pages["dashboard"].show_problem(msg)
             self.kiosk_controller.refresh_backend_status(error_detail=msg)
 
     def request_admin(self) -> bool:
@@ -113,9 +111,11 @@ class MainWindow(QMainWindow):
         target = (mode or "").strip().lower()
         if target == "admin":
             self.stack.setCurrentWidget(self.admin_window)
+            self.admin_window.setFocus()
             return True
         if target == "kiosk":
             self.stack.setCurrentWidget(self.kiosk_window)
+            self.kiosk_window.setFocus()
             return True
         return False
 

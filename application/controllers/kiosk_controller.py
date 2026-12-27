@@ -15,11 +15,14 @@ from application.services.system_service import SystemService
 from application.workers.camera_worker import CameraWorker
 from application.workers.kiosk_models import (
     AttendanceAction,
+    AttendanceBlockReason,
     AttendanceFeedback,
     AttendanceFeedbackStatus,
     CameraState,
     CancelReason,
     KioskFaceItem,
+    KioskFaceStatus,
+    KioskLightingStatus,
     KioskSessionState,
     KioskUIState,
     LivenessPhase,
@@ -61,6 +64,9 @@ def _coerce_action(action: Union[AttendanceAction, str]) -> Optional[AttendanceA
                 return item
     return None
 
+# Người vừa chấm công phải rời khung hình ít nhất chừng này giây mới được xét lượt mới
+_AUTO_REARM_SEC = 2.0
+
 
 class KioskController:
     """Sole orchestrator between `ui/kiosk/`, `application/workers/`, and `application/services/`.
@@ -89,6 +95,7 @@ class KioskController:
         auto_reconnect_camera: bool = False,
         max_camera_read_failures: int = 5,
         liveness_steps: Optional[int] = None,
+        auto_attendance: bool = False,
     ):
         if liveness_timeout_sec is None:
             liveness_timeout_sec = config.LIVENESS_TIMEOUT_SEC
@@ -98,6 +105,10 @@ class KioskController:
         self.attendance = AttendanceService(resources)
 
         self._require_liveness = bool(require_liveness)
+        self._auto_attendance = bool(auto_attendance)
+        # Người vừa được tự chấm công; phải rời khung hình rồi mới được xét lượt tiếp theo.
+        self._recorded_id: Optional[str] = None
+        self._recorded_seen_at: float = 0.0
         self._max_stale_sec = float(max_stale_sec)
         self._liveness_timeout_sec = float(liveness_timeout_sec)
 
@@ -156,6 +167,15 @@ class KioskController:
         self._last_result_timestamp: Optional[float] = None
         self._last_sequence_number: int = 0
         self._fps: float = 0.0
+        self._capture_fps: float = 0.0
+        self._avg_frame_interval: float = 0.0
+        self._low_fps_streak: int = 0
+        self._lighting_status: KioskLightingStatus = KioskLightingStatus.NORMAL
+        self._ambient_luma: Optional[float] = None
+        self._roi_luma: Optional[float] = None
+        self._blur_score: Optional[float] = None
+        self._last_diag_key: Optional[tuple] = None
+        self._last_diag_log_ts: float = 0.0
         self._is_submitting: bool = False
         self._submit_thread: Optional[threading.Thread] = None
         self._state_version: int = 0
@@ -171,6 +191,10 @@ class KioskController:
     @property
     def require_liveness(self) -> bool:
         return self._require_liveness
+
+    @property
+    def auto_fill_light(self) -> bool:
+        return bool(config.KIOSK_FILL_LIGHT_AUTO)
 
     def is_backend_ready(self) -> bool:
         try:
@@ -202,6 +226,102 @@ class KioskController:
         with self._lock:
             return self._build_ui_state_locked(bump_version=False)
 
+    def _effective_max_stale_sec_locked(self) -> float:
+        """
+        Giữ nguyên `max_stale_sec` ở FPS bình thường; khi webcam tự phơi sáng chậm (4–8 FPS)
+        trong môi trường thiếu sáng, nới có giới hạn để không hủy nhầm phiên đang hoạt động,
+        vẫn từ chối ngay camera treo / khung hình quá hạn.
+        """
+        if (
+            self._low_fps_streak >= 2
+            and self._avg_frame_interval >= 0.12
+            and self._lighting_status in (KioskLightingStatus.LOW_LIGHT, KioskLightingStatus.BLURRY)
+        ):
+            return min(
+                self._max_stale_sec + 1.0,
+                max(self._max_stale_sec, 5.0 * self._avg_frame_interval + 1.0),
+            )
+        return self._max_stale_sec
+
+    def _compute_block_reason_locked(
+        self,
+        session_state: KioskSessionState,
+        selected_id: Optional[str],
+        liveness_ready: bool,
+    ) -> AttendanceBlockReason:
+        if self._camera_error is not None or self._camera_state in (
+            CameraState.STOPPED,
+            CameraState.STARTING,
+            CameraState.RECONNECTING,
+            CameraState.ERROR,
+        ):
+            return AttendanceBlockReason.CAMERA_NOT_READY
+        if self._backend_error is not None:
+            return AttendanceBlockReason.BACKEND_ERROR
+        if self._is_submitting:
+            return AttendanceBlockReason.SUBMITTING
+        if session_state == KioskSessionState.PENDING_CONFIRM:
+            return AttendanceBlockReason.PENDING_CONFIRMATION
+
+        if selected_id is None:
+            if self._lighting_status == KioskLightingStatus.TOO_DARK:
+                return AttendanceBlockReason.TOO_DARK
+            in_zone = [f for f in self._latest_faces if f.is_in_priority_zone]
+            if any(f.status == KioskFaceStatus.LOW_QUALITY for f in in_zone):
+                if self._lighting_status == KioskLightingStatus.BLURRY:
+                    return AttendanceBlockReason.BLURRY
+                return AttendanceBlockReason.LOW_QUALITY_FACE
+            if any(f.status == KioskFaceStatus.AMBIGUOUS for f in in_zone):
+                return AttendanceBlockReason.FACE_AMBIGUOUS
+            if any(f.status == KioskFaceStatus.UNKNOWN for f in in_zone):
+                return AttendanceBlockReason.FACE_UNKNOWN
+            return AttendanceBlockReason.NO_FACE_IN_ZONE
+
+        if self._require_liveness and not liveness_ready:
+            phase = self._latest_liveness.phase
+            if phase == LivenessPhase.TOO_DARK or self._lighting_status == KioskLightingStatus.TOO_DARK:
+                return AttendanceBlockReason.TOO_DARK
+            if phase == LivenessPhase.SPOOF_SUSPECTED:
+                return AttendanceBlockReason.LIVENESS_SPOOF_SUSPECTED
+            if phase == LivenessPhase.LOCKED:
+                return AttendanceBlockReason.LIVENESS_LOCKED
+            if phase == LivenessPhase.TIMED_OUT:
+                return AttendanceBlockReason.LIVENESS_TIMED_OUT
+            if phase == LivenessPhase.RETURN_CENTER:
+                return AttendanceBlockReason.LIVENESS_RETURN_CENTER
+            return AttendanceBlockReason.LIVENESS_PENDING
+
+        return AttendanceBlockReason.NONE
+
+    def _log_diagnostics_locked(
+        self,
+        lighting: KioskLightingStatus,
+        block_reason: AttendanceBlockReason,
+    ) -> None:
+        key = (lighting, block_reason)
+        now_m = time.monotonic()
+        if key == self._last_diag_key and (now_m - self._last_diag_log_ts) < 10.0:
+            return
+        if (
+            lighting == KioskLightingStatus.NORMAL
+            and block_reason in (
+                AttendanceBlockReason.NONE,
+                AttendanceBlockReason.CAMERA_NOT_READY,
+                AttendanceBlockReason.NO_FACE_IN_ZONE,
+            )
+            and self._last_diag_key is None
+        ):
+            return
+        self._last_diag_key = key
+        self._last_diag_log_ts = now_m
+        logger.info(
+            f"KioskDiag | light={lighting.value} | block={block_reason.value} | "
+            f"amb_Y={'n/a' if self._ambient_luma is None else f'{self._ambient_luma:.1f}'} | "
+            f"roi_Y={'n/a' if self._roi_luma is None else f'{self._roi_luma:.1f}'} | "
+            f"blur={'n/a' if self._blur_score is None else f'{self._blur_score:.1f}'} | "
+            f"cap_fps={self._capture_fps:.1f}"
+        )
+
     def _build_ui_state_locked(self, bump_version: bool = True) -> KioskUIState:
         if bump_version:
             self._state_version += 1
@@ -223,9 +343,12 @@ class KioskController:
             session_state == KioskSessionState.TRACKING
             and selected_id is not None
             and liveness_ready
+            and self._lighting_status != KioskLightingStatus.TOO_DARK
             and self._backend_error is None
             and not self._is_submitting
         )
+        block_reason = self._compute_block_reason_locked(session_state, selected_id, liveness_ready)
+        self._log_diagnostics_locked(self._lighting_status, block_reason)
         return KioskUIState(
             camera_state=self._camera_state,
             session_state=session_state,
@@ -244,8 +367,16 @@ class KioskController:
             last_result_timestamp=self._last_result_timestamp,
             last_sequence_number=self._last_sequence_number,
             fps=self._fps,
+            capture_fps=self._capture_fps,
+            lighting_status=self._lighting_status,
+            block_reason=block_reason,
+            ambient_luma=self._ambient_luma,
+            roi_luma=self._roi_luma,
+            blur_score=self._blur_score,
             require_liveness=self._require_liveness,
             is_submitting=self._is_submitting,
+            auto_attendance=self._auto_attendance,
+            already_recorded=selected_id is not None and selected_id == self._recorded_id,
             state_version=self._state_version,
         )
 
@@ -308,6 +439,7 @@ class KioskController:
         with self._lock:
             self._camera_state = CameraState.STOPPED
             self._pending_confirmation = None
+            self._recorded_id = None
             self.session.cancel()
             ui_state = self._build_ui_state_locked()
 
@@ -368,15 +500,35 @@ class KioskController:
         cur_time = now if now is not None else time.time()
         cancelled_reason: Optional[CancelReason] = None
         feedback_to_emit: Optional[AttendanceFeedback] = None
+        auto_employee: Optional[str] = None
 
         with self._lock:
             # 1. Reject out-of-order / duplicate sequence numbers
             if packet.sequence_number <= self._last_sequence_number:
                 return False
 
-            # 2. Reject stale capture timestamps
+            # 2. Reject stale capture timestamps (adaptive when healthy low-FPS auto-exposure is active)
+            prev_ts = self._last_result_timestamp
+            if prev_ts is not None and packet.timestamp > prev_ts:
+                dt_cap = packet.timestamp - prev_ts
+                if 0.01 <= dt_cap <= 1.0:
+                    self._avg_frame_interval = (
+                        dt_cap if self._avg_frame_interval <= 0.0
+                        else (0.45 * dt_cap + 0.55 * self._avg_frame_interval)
+                    )
+                    self._capture_fps = min(120.0, 1.0 / self._avg_frame_interval)
+                    if dt_cap >= 0.12:
+                        self._low_fps_streak = min(10, self._low_fps_streak + 1)
+                    else:
+                        self._low_fps_streak = 0
+            self._lighting_status = packet.lighting_status
+            self._ambient_luma = packet.ambient_luma
+            self._roi_luma = packet.roi_luma
+            self._blur_score = packet.blur_score
+
+            effective_stale = self._effective_max_stale_sec_locked()
             age_sec = cur_time - packet.timestamp
-            if age_sec > self._max_stale_sec:
+            if age_sec > effective_stale:
                 self._last_sequence_number = packet.sequence_number
                 if self.session.state == SessionState.PENDING_CONFIRM:
                     cancelled_reason = CancelReason.STALE_RESULT
@@ -490,17 +642,80 @@ class KioskController:
                                 created_at=cur_time,
                             )
                             feedback_to_emit = self._feedback
+                            self._recorded_id = None
 
+                    if self._auto_attendance:
+                        auto_employee = self._step_auto_locked(selected_face, grace_holding, packet.timestamp)
                     ui_state = self._build_ui_state_locked()
 
         if cancelled_reason is not None:
             self._emit_cancellation(cancelled_reason, feedback_to_emit)
         self._emit_state(ui_state)
+        if auto_employee is not None:
+            self._auto_record(auto_employee, cur_time)
         return not stale_rejected
+
+    def _step_auto_locked(self, face: Any, grace_holding: bool, ts: float) -> Optional[str]:
+        """Trả về mã nhân viên cần tự chấm công ngay, hoặc None. Mỗi lượt đứng trước camera chỉ ghi một lần."""
+        current = face.employee_id if face is not None else None
+        if self._recorded_id is not None:
+            if current == self._recorded_id or (current is None and grace_holding):
+                self._recorded_seen_at = ts
+            elif current is not None or ts - self._recorded_seen_at >= _AUTO_REARM_SEC:
+                self._recorded_id = None
+        if current is None:
+            return None
+        if current == self._recorded_id:
+            if not self._is_submitting and self.session.state != SessionState.PENDING_CONFIRM:
+                # Đã ghi xong: không bắt quay đầu lại khi người đó còn đứng trước camera
+                self.session.set_liveness_passed(None)
+                self.recognition_worker.reset_liveness()
+                self._latest_liveness = LivenessSnapshot(
+                    phase=LivenessPhase.INACTIVE,
+                    employee_id=current,
+                    timeout_sec=self._liveness_timeout_sec,
+                )
+            return None
+        ready = (
+            self.session.state == SessionState.TRACKING
+            and not self._is_submitting
+            and (not self._require_liveness or self.session.liveness_passed_employee_id == current)
+        )
+        if not ready:
+            return None
+        self._recorded_id = current
+        self._recorded_seen_at = ts
+        return current
+
+    def _auto_record(self, employee_id: str, now: float) -> None:
+        """Tự chọn vào/ra rồi đi qua đúng đường xác nhận sẵn có (kiểm tra lại danh tính, vị trí, độ tươi)."""
+        res = self.attendance.next_action(employee_id)
+        started = (
+            res.ok
+            and self.request_attendance_intent(res.data, now=now)
+            and self.confirm_attendance_async()
+        )
+        if started:
+            return
+        feedback = None
+        with self._lock:
+            self._recorded_id = None
+            if not res.ok:
+                self._feedback = feedback = AttendanceFeedback(
+                    status=AttendanceFeedbackStatus.ERROR,
+                    employee_id=employee_id,
+                    error_code=res.error_code,
+                    message=res.message,
+                    created_at=now,
+                )
+        logger.warning(f"Chưa tự chấm công được cho {employee_id}: {res.message}")
+        if feedback is not None:
+            self.signals.attendance_completed.emit(feedback)
 
     def _cancel_pending_locked(self, reason: CancelReason, now: float) -> None:
         self.session.cancel()
         self._pending_confirmation = None
+        self._recorded_id = None
         self._feedback = AttendanceFeedback(
             status=AttendanceFeedbackStatus.CANCELLED,
             cancel_reason=reason,
@@ -551,10 +766,13 @@ class KioskController:
                 or not selected.employee_id
             ):
                 return False
+            effective_stale = self._effective_max_stale_sec_locked()
             if (
                 self.session.last_result_time is None
-                or (cur_time - self.session.last_result_time) > self._max_stale_sec
+                or (cur_time - self.session.last_result_time) > effective_stale
             ):
+                return False
+            if self._lighting_status == KioskLightingStatus.TOO_DARK:
                 return False
 
             if self._require_liveness:
@@ -649,7 +867,7 @@ class KioskController:
                 cancelled_reason = CancelReason.LIVENESS_LOST
             elif (
                 self.session.last_result_time is None
-                or (cur_time - self.session.last_result_time) > self._max_stale_sec
+                or (cur_time - self.session.last_result_time) > self._effective_max_stale_sec_locked()
             ):
                 cancelled_reason = CancelReason.STALE_RESULT
 
@@ -745,6 +963,8 @@ class KioskController:
                     cancel_reason=CancelReason.NONE,
                     created_at=cur_time,
                 )
+            if feedback.status == AttendanceFeedbackStatus.ERROR:
+                self._recorded_id = None  # lỗi ghi: cho phép thử lại
             self._feedback = feedback
             ui_state = self._build_ui_state_locked()
 
@@ -825,7 +1045,15 @@ class KioskController:
                 timeout_sec=self._liveness_timeout_sec,
             )
             self._pending_confirmation = None
+            self._recorded_id = None
             self._feedback = AttendanceFeedback()
+            self._lighting_status = KioskLightingStatus.NORMAL
+            self._ambient_luma = None
+            self._roi_luma = None
+            self._blur_score = None
+            self._capture_fps = 0.0
+            self._avg_frame_interval = 0.0
+            self._low_fps_streak = 0
             self._is_submitting = False
             ui_state = self._build_ui_state_locked()
         self._emit_state(ui_state)

@@ -1,17 +1,19 @@
-"""Dark enterprise color palette constants."""
+"""Bảng màu dùng chung. Khu quản trị nền sáng, màn hình chấm công nền tối, cùng một màu nhấn xanh thông."""
 
-DARK_PALETTE = {
-    "bg_primary": "#0B1120",
-    "bg_secondary": "#111827",
-    "bg_surface": "#1E293B",
-    "bg_elevated": "#263349",
-    "border": "#334155",
-    "text_primary": "#F8FAFC",
-    "text_secondary": "#94A3B8",
-    "accent": "#3B82F6",
-    "accent_hover": "#2563EB",
-    "success": "#10B981",
-    "warning": "#F59E0B",
-    "danger": "#EF4444",
-    "info": "#38BDF8",
-}
+BG = "#ECEFEC"
+SURFACE = "#FAFBF9"
+LINE = "#D5DBD6"
+INK = "#141917"
+MUTED = "#5B6661"
+ACCENT = "#135C46"
+ACCENT_SOFT = "#CFE0D8"
+WARNING = "#8F5200"
+DANGER = "#A8261C"
+
+KIOSK_BG = "#0C0F0E"
+KIOSK_DISC = "#191E1C"
+KIOSK_INK = "#F1F4F2"
+KIOSK_MUTED = "#98A39E"
+KIOSK_OK = "#62CC95"
+KIOSK_WARN = "#F0B35A"
+KIOSK_BAD = "#F08A7E"

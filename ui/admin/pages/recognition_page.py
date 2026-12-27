@@ -24,20 +24,20 @@ class RecognitionPage(QWidget):
         self.controller = controller
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setContentsMargins(36, 30, 36, 28)
         layout.setSpacing(16)
 
         header_row = QHBoxLayout()
         box = QVBoxLayout()
-        title = QLabel("Nhận diện & Pipeline AI")
+        title = QLabel("Nhận diện")
         title.setObjectName("HeadingLabel")
-        desc = QLabel("Trạng thái detector SCRFD, recognizer ArcFace, Qdrant vector DB và cấu hình ngưỡng.")
+        desc = QLabel("Trạng thái và thông số của bộ nhận diện khuôn mặt.")
         desc.setObjectName("MutedLabel")
         box.addWidget(title)
         box.addWidget(desc)
         header_row.addLayout(box, 1)
 
-        self.btn_check = QPushButton("↻ Kiểm tra trạng thái")
+        self.btn_check = QPushButton("Kiểm tra")
         self.btn_check.setProperty("variant", "primary")
         self.btn_check.clicked.connect(self.refresh_data)
         header_row.addWidget(self.btn_check)
@@ -64,7 +64,6 @@ class RecognitionPage(QWidget):
         form.setContentsMargins(18, 16, 18, 16)
         form.setSpacing(10)
         cfg = self.controller.get_runtime_config()
-        form.addRow("Model gói:", QLabel(cfg["model"]))
         form.addRow("Execution Provider:", QLabel(f"{cfg['active_provider']} ({', '.join(cfg['providers'])})"))
         form.addRow("Embedding Dim:", QLabel(str(cfg["embedding_dim"])))
         form.addRow("Similarity Threshold:", QLabel(str(cfg["similarity_threshold"])))
@@ -92,7 +91,7 @@ class RecognitionPage(QWidget):
         self.badge_init.set_status("Hệ thống: OK" if h.initialized else "Chưa bật", "success" if h.initialized else "warning")
         self.badge_models.set_status("Model: OK" if h.models_ok else "Model: Chưa nạp", "success" if h.models_ok else "warning")
         self.badge_qdrant.set_status(
-            f"Qdrant: {h.details.get('qdrant_vectors', 0)} vectors" if h.qdrant_ok else "Qdrant: Lỗi",
+            "Qdrant: OK" if h.qdrant_ok else "Qdrant: Lỗi",
             "success" if h.qdrant_ok else "danger",
         )
         cam_owner = h.camera_owner or "Trống"
