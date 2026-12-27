@@ -21,6 +21,7 @@ from application.workers.kiosk_models import (
     WorkerErrorCode,
     WorkerErrorEvent,
     bbox_area,
+    bbox_iou,
     compute_priority_zone_rect,
     is_bbox_center_in_zone,
     mirror_bbox,
@@ -40,6 +41,13 @@ _STATUS_MAP = {
     RecognitionStatus.GENERATION_INCONSISTENT: KioskFaceStatus.GENERATION_INCONSISTENT,
     RecognitionStatus.ERROR: KioskFaceStatus.ERROR,
 }
+
+# Trạng thái có thể gặp khi đúng người đó đang quay nghiêng
+_TRACKABLE_STATUSES = (
+    RecognitionStatus.UNKNOWN,
+    RecognitionStatus.LOW_QUALITY,
+    RecognitionStatus.AMBIGUOUS,
+)
 
 _INFRA_STATUS_TO_ERROR = {
     RecognitionStatus.QDRANT_UNAVAILABLE: WorkerErrorCode.QDRANT_UNAVAILABLE,
@@ -100,12 +108,17 @@ class KioskPriorityZoneSelector:
         grace_frames: int = 3,
         switch_frames: int = 3,
         area_ratio: float = 1.25,
+        max_track_sec: float = 5.0,
     ):
         self.width_ratio = float(width_ratio)
         self.height_ratio = float(height_ratio)
         self.grace_frames = max(0, int(grace_frames))
         self.switch_frames = max(1, int(switch_frames))
         self.area_ratio = float(area_ratio)
+        self.max_track_sec = float(max_track_sec)
+        self.tracked_face: Optional[RecognitionResult] = None
+        self._last_bbox: Any = None
+        self._last_seen_at: float = 0.0
 
         self.selected_id: Optional[str] = None
         self._missing_count: int = 0
@@ -114,15 +127,32 @@ class KioskPriorityZoneSelector:
 
     def reset(self) -> None:
         self.selected_id = None
+        self.tracked_face = None
+        self._last_bbox = None
         self._missing_count = 0
         self._candidate_id = None
         self._candidate_count = 0
+
+    def _find_tracked(self, results: List[RecognitionResult], now: float) -> Optional[RecognitionResult]:
+        """Khuôn mặt vẫn ở đúng chỗ cũ nhưng quay nghiêng nên tạm thời không nhận ra danh tính."""
+        if self.selected_id is None or self._last_bbox is None or now - self._last_seen_at > self.max_track_sec:
+            return None
+        best = max(results, key=lambda r: bbox_iou(self._last_bbox, r.detected_face.bbox), default=None)
+        if (
+            best is None
+            or best.status not in _TRACKABLE_STATUSES
+            or bbox_iou(self._last_bbox, best.detected_face.bbox) < 0.4
+        ):
+            return None
+        return best
 
     def select(
         self,
         results: List[RecognitionResult],
         frame_w: int,
         frame_h: int,
+        now: float = 0.0,
+        track_turned_face: bool = False,
     ) -> Tuple[Optional[RecognitionResult], PriorityZoneState]:
         zone = compute_priority_zone_rect(
             frame_w=frame_w,
@@ -130,6 +160,7 @@ class KioskPriorityZoneSelector:
             width_ratio=self.width_ratio,
             height_ratio=self.height_ratio,
         )
+        self.tracked_face = None
         eligible: List[Tuple[RecognitionResult, float]] = [
             (r, bbox_area(r.detected_face.bbox))
             for r in results
@@ -142,7 +173,13 @@ class KioskPriorityZoneSelector:
             self._candidate_id = None
             self._candidate_count = 0
             grace_holding = False
-            if self.selected_id is not None:
+            tracked = self._find_tracked(results, now) if track_turned_face else None
+            if tracked is not None:
+                self.tracked_face = tracked
+                self._last_bbox = tracked.detected_face.bbox
+                self._missing_count = 0
+                grace_holding = True
+            elif self.selected_id is not None:
                 self._missing_count += 1
                 if self._missing_count <= self.grace_frames:
                     grace_holding = True
@@ -165,7 +202,7 @@ class KioskPriorityZoneSelector:
             self._missing_count = 0
             self._candidate_id = None
             self._candidate_count = 0
-            return self._build_selected(largest, zone, len(eligible))
+            return self._build_selected(largest, zone, len(eligible), now)
 
         matches = [(r, area) for r, area in eligible if r.employee_id == self.selected_id]
         if not matches:
@@ -175,7 +212,7 @@ class KioskPriorityZoneSelector:
             self._missing_count = 0
             self._candidate_id = None
             self._candidate_count = 0
-            return self._build_selected(largest, zone, len(eligible))
+            return self._build_selected(largest, zone, len(eligible), now)
 
         self._missing_count = 0
         current_match, cur_area = max(matches, key=lambda item: item[1])
@@ -190,19 +227,22 @@ class KioskPriorityZoneSelector:
                 self.selected_id = largest.employee_id
                 self._candidate_id = None
                 self._candidate_count = 0
-                return self._build_selected(largest, zone, len(eligible))
+                return self._build_selected(largest, zone, len(eligible), now)
         else:
             self._candidate_id = None
             self._candidate_count = 0
 
-        return self._build_selected(current_match, zone, len(eligible))
+        return self._build_selected(current_match, zone, len(eligible), now)
 
     def _build_selected(
         self,
         chosen: RecognitionResult,
         zone,
         eligible_count: int,
+        now: float,
     ) -> Tuple[RecognitionResult, PriorityZoneState]:
+        self._last_bbox = chosen.detected_face.bbox
+        self._last_seen_at = now
         raw_bbox = normalize_bbox(chosen.detected_face.bbox)
         disp_bbox = mirror_bbox(chosen.detected_face.bbox, zone.frame_w)
         return chosen, PriorityZoneState(
@@ -337,12 +377,20 @@ class RecognitionWorker:
         error_detail = "" if error_code == WorkerErrorCode.NONE else (service_result.message or error_code.value)
 
         with self._state_lock:
-            selected_face, pz_state = self._selector.select(raw_results, frame_w, frame_h)
+            eval_now = now if now is not None else captured_at
+            selected_face, pz_state = self._selector.select(
+                raw_results,
+                frame_w,
+                frame_h,
+                now=eval_now,
+                track_turned_face=self._enable_liveness and self._liveness.in_progress,
+            )
             liveness_snapshot = self._evaluate_liveness_locked(
                 selected_face=selected_face,
                 grace_holding=pz_state.grace_holding,
                 frame_h=frame_h,
-                now=now if now is not None else captured_at,
+                now=eval_now,
+                tracked_face=self._selector.tracked_face,
             )
 
         zone = pz_state.zone
@@ -389,6 +437,7 @@ class RecognitionWorker:
         grace_holding: bool,
         frame_h: int,
         now: float,
+        tracked_face: Optional[RecognitionResult] = None,
     ) -> LivenessSnapshot:
         if not self._enable_liveness:
             return LivenessSnapshot(
@@ -401,11 +450,15 @@ class RecognitionWorker:
                 timed_out=False,
             )
 
-        if grace_holding:
+        if grace_holding and tracked_face is None:
             # Preserve active challenge during brief transient detector drops within grace_frames.
             return self._last_liveness_snapshot
 
-        if selected_face is None or not selected_face.employee_id:
+        face = selected_face if selected_face is not None else tracked_face
+        employee_id = selected_face.employee_id if selected_face is not None else (
+            self._selector.selected_id if tracked_face is not None else None
+        )
+        if face is None or not employee_id:
             self._liveness.reset()
             self._last_liveness_snapshot = LivenessSnapshot(
                 phase=LivenessPhase.INACTIVE,
@@ -418,22 +471,23 @@ class RecognitionWorker:
             )
             return self._last_liveness_snapshot
 
-        if self._liveness.employee_id != selected_face.employee_id:
+        if self._liveness.employee_id != employee_id:
             self._liveness.reset()
 
         liv_state = self._liveness.update(
-            employee_id=selected_face.employee_id,
-            landmarks=selected_face.detected_face.landmarks,
-            bbox=selected_face.detected_face.bbox,
+            employee_id=employee_id,
+            landmarks=face.detected_face.landmarks,
+            bbox=face.detected_face.bbox,
             frame_h=frame_h,
             now=now,
-            real_score=selected_face.real_score,
+            real_score=face.real_score,
+            identity_confirmed=selected_face is not None,
         )
         if liv_state is None:
             snap = LivenessSnapshot(
                 phase=LivenessPhase.INACTIVE,
                 challenge=None,
-                employee_id=selected_face.employee_id,
+                employee_id=employee_id,
                 remaining_sec=0.0,
                 timeout_sec=self._liveness_timeout_sec,
                 passed=False,
@@ -455,11 +509,14 @@ class RecognitionWorker:
             snap = LivenessSnapshot(
                 phase=phase,
                 challenge=_CHALLENGE_MAP.get(liv_state.challenge),
-                employee_id=selected_face.employee_id,
+                employee_id=employee_id,
                 remaining_sec=float(liv_state.remaining_sec),
                 timeout_sec=self._liveness_timeout_sec,
                 passed=liv_state.passed,
                 timed_out=liv_state.timed_out,
+                wrong_turn=liv_state.wrong_turn,
+                turn_progress=liv_state.turn_progress,
+                completed=tuple(_CHALLENGE_MAP[c] for c in liv_state.completed),
                 step=liv_state.step,
                 total_steps=liv_state.total_steps,
             )

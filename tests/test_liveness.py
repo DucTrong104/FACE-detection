@@ -66,12 +66,14 @@ class TestLivenessChallenge(unittest.TestCase):
         lc = LivenessChallenge(timeout_sec=8.0, mirrored_input=True)
         bbox = np.array([100.0, 100.0, 300.0, 300.0])
         with patch("core.liveness.random.choice", return_value=ChallengeType.TURN_LEFT):
-            # Ảnh tĩnh nghiêng sẵn (nose_x=125 -> yaw_ratio=-0.25) đứng yên sẽ không auto-pass
+            # Ảnh tĩnh nghiêng sẵn (nose_x=125 -> yaw_ratio=-0.25): chưa nhìn thẳng nên chưa bắt đầu
             st1 = lc.update("EMP1", _make_landmarks(100.0, 200.0, 125.0), bbox, 720, now=10.0)
             self.assertFalse(st1.passed)
             st_still = lc.update("EMP1", _make_landmarks(100.0, 200.0, 125.0), bbox, 720, now=10.5)
             self.assertFalse(st_still.passed)
-            # Quay thêm rõ rệt mới pass
+            self.assertTrue(lc.waiting_for_center)
+            # Nhìn thẳng rồi quay lại mới pass
+            lc.update("EMP1", _make_landmarks(100.0, 200.0, 150.0), bbox, 720, now=10.8)
             st_move = lc.update("EMP1", _make_landmarks(100.0, 200.0, 118.0), bbox, 720, now=11.0)
             self.assertTrue(st_move.passed)
 

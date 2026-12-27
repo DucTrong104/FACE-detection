@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional
 from loguru import logger
 
 from core.attendance_db import AttendanceDB
+from core.camera_settings import load_camera_mirrored
 from core.config import config
 from core.pipeline import FaceRecognitionPipeline
 
@@ -40,9 +41,11 @@ class ResourceContainer:
         self._pipeline: Optional[FaceRecognitionPipeline] = None
         self._db: Optional[AttendanceDB] = None
         self._initialized: bool = False
+        self._sync: Any = None
 
         self._camera: Any = None
         self._camera_owner: Optional[str] = None
+        self.camera_mirrored: bool = load_camera_mirrored()
 
     @property
     def is_initialized(self) -> bool:
@@ -69,6 +72,12 @@ class ResourceContainer:
             return self._db
 
     @property
+    def sync(self) -> Any:
+        """SyncWorker khi bật đồng bộ trung tâm, ngược lại là None."""
+        with self._lock:
+            return self._sync
+
+    @property
     def camera_owner(self) -> Optional[str]:
         with self._camera_lock:
             return self._camera_owner
@@ -86,6 +95,11 @@ class ResourceContainer:
                 self._db = db
                 self._pipeline = pipeline
                 self._initialized = True
+                if config.SYNC_ENABLED:
+                    from application.workers.sync_worker import create_sync_worker
+
+                    self._sync = create_sync_worker(db, pipeline.store)
+                    self._sync.start()
                 logger.info("ResourceContainer initialized successfully")
             except Exception:
                 if pipeline is not None:
@@ -149,6 +163,12 @@ class ResourceContainer:
             self.release_camera(owner=None)
         except Exception as exc:
             errors.append(exc)
+
+        with self._lock:
+            sync, self._sync = self._sync, None
+        if sync is not None:
+            # Ngoài _lock: luồng đồng bộ phải dừng trước khi đóng Qdrant
+            sync.stop()
 
         with self._lock:
             if self._pipeline is not None:

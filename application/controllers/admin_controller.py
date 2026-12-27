@@ -12,8 +12,10 @@ from application.services.employee_service import EmployeeService
 from application.services.models import EmployeeSummary, ServiceResult, SystemHealth
 from application.services.report_service import ReportService
 from application.services.system_service import SystemService
+from application.workers.enrollment_worker import EnrollmentWorker
 from application.workers.report_worker import ReportWorker
 from core.attendance_db import _fmt_duration, _today_vn
+from core.camera_settings import save_camera_mirrored
 from core.config import config
 from core.validation import normalize_employee_id as _normalize_employee_id
 
@@ -198,6 +200,38 @@ class AdminController:
     def find_duplicate_faces(self) -> ServiceResult[List[Dict[str, Any]]]:
         return self.employees.find_duplicate_faces()
 
+    def get_sync_snapshot(self) -> Dict[str, Any]:
+        """Trạng thái đồng bộ của máy này (chỉ đọc SQLite, không gọi mạng)."""
+        sync = self.resources.sync if self.is_initialized else None
+        if sync is None:
+            return {"enabled": False}
+        status = sync.status
+        employees = sync.service.store.employees() if sync.service else []
+        return {
+            "enabled": True,
+            "state": status.state,
+            "message": status.message,
+            "last_success": status.last_success.strftime("%H:%M:%S") if status.last_success else None,
+            "clock_offset": status.clock_offset,
+            "counts": status.counts,
+            "rejected": [e for e in employees if e["status"] == "rejected"],
+        }
+
+    def sync_now(self) -> None:
+        sync = self.resources.sync if self.is_initialized else None
+        if sync is not None:
+            sync.sync_now()
+
+    def get_central_overview(self) -> ServiceResult[Dict[str, Any]]:
+        """Tình trạng mọi thiết bị trên máy chủ (gọi mạng: chạy ở luồng nền, cần quyền 'monitor')."""
+        sync = self.resources.sync if self.is_initialized else None
+        if sync is None or sync.service is None:
+            return ServiceResult.failure("SYNC_DISABLED", "Chưa bật đồng bộ.")
+        try:
+            return ServiceResult.success(sync.service.central_overview())
+        except Exception as exc:
+            return ServiceResult.failure("CENTRAL_UNAVAILABLE", str(exc))
+
     def get_employee_detail(self, employee_id: str) -> ServiceResult[Dict[str, Any]]:
         return self.employees.get_employee_detail(employee_id=employee_id)
 
@@ -243,6 +277,16 @@ class AdminController:
         t.start()
         return t
 
+    def create_enrollment_worker(self, on_frame_payload, on_progress, on_error) -> EnrollmentWorker:
+        return EnrollmentWorker(self.resources, on_frame_payload, on_progress, on_error)
+
+    def toggle_camera_mirrored(self, images: List[np.ndarray]) -> List[np.ndarray]:
+        """Đảo thiết lập trái/phải của camera, lưu lại và lật các ảnh vừa chụp cho khớp."""
+        mirrored = not self.resources.camera_mirrored
+        save_camera_mirrored(mirrored)
+        self.resources.camera_mirrored = mirrored
+        return [np.ascontiguousarray(img[:, ::-1]) for img in images]
+
     def register_employee_async(
         self,
         employee_id: str,
@@ -251,10 +295,11 @@ class AdminController:
         callback: Callable[[ServiceResult[Dict[str, Any]]], None],
         min_samples: int = 1,
         replace_existing: bool = False,
+        captured_images: Optional[List[np.ndarray]] = None,
     ) -> threading.Thread:
         """Đọc ảnh và đăng ký/thay thế nhân viên trên luồng nền để không treo UI thread."""
         def _task() -> None:
-            images: List[np.ndarray] = []
+            images: List[np.ndarray] = list(captured_images or [])
             bad_files: List[str] = []
             for p in image_paths:
                 img = self.load_image_file(p)

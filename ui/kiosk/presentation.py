@@ -1,10 +1,7 @@
-"""Vietnamese UI presentation mapping strictly from structured Kiosk enums.
+"""Chuyển trạng thái màn hình chấm công thành câu chữ và vòng quét để hiển thị. Không chứa logic nghiệp vụ."""
 
-All business logic branches exclusively on enums; this module translates enum values
-into human-readable Vietnamese labels, status badge levels, and hex colors for display.
-"""
-
-from typing import Tuple
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
 
 from application.workers.kiosk_models import (
     AttendanceAction,
@@ -12,51 +9,29 @@ from application.workers.kiosk_models import (
     AttendanceFeedbackStatus,
     CameraState,
     CancelReason,
-    KioskFaceItem,
     KioskFaceStatus,
     KioskSessionState,
+    KioskUIState,
     LivenessChallengeKind,
     LivenessPhase,
-    LivenessSnapshot,
     WorkerErrorCode,
     WorkerErrorEvent,
 )
+from ui.kiosk.camera_view import FULL_RING, LEFT, RIGHT, Arc
 
-FACE_STATUS_COLORS = {
-    KioskFaceStatus.RECOGNIZED: "#10B981",
-    KioskFaceStatus.UNKNOWN: "#EF4444",
-    KioskFaceStatus.LOW_QUALITY: "#F59E0B",
-    KioskFaceStatus.AMBIGUOUS: "#EAB308",
-    KioskFaceStatus.QDRANT_UNAVAILABLE: "#F97316",
-    KioskFaceStatus.METADATA_UNAVAILABLE: "#F97316",
-    KioskFaceStatus.GENERATION_INCONSISTENT: "#F97316",
-    KioskFaceStatus.ERROR: "#94A3B8",
-}
-
-SELECTED_FACE_COLOR = "#38BDF8"
-PRIORITY_ZONE_COLOR = "#10B981"
+_SIDE_ANGLE = {LivenessChallengeKind.TURN_LEFT: LEFT, LivenessChallengeKind.TURN_RIGHT: RIGHT}
 
 
-def format_face_label(face: KioskFaceItem) -> str:
-    """Return a concise Vietnamese display label for a detected face bounding box."""
-    if face.status == KioskFaceStatus.RECOGNIZED:
-        name = face.full_name or face.employee_id or "Nhân viên"
-        pct = int(round(face.similarity * 100.0))
-        prefix = "★ " if face.is_selected else ""
-        return f"{prefix}{name} ({pct}%)"
-    if face.status == KioskFaceStatus.UNKNOWN:
-        return "Người lạ"
-    if face.status == KioskFaceStatus.LOW_QUALITY:
-        return "Chất lượng thấp"
-    if face.status == KioskFaceStatus.AMBIGUOUS:
-        return "Chưa rõ danh tính"
-    if face.status == KioskFaceStatus.QDRANT_UNAVAILABLE:
-        return "Mất kết nối Qdrant"
-    if face.status == KioskFaceStatus.METADATA_UNAVAILABLE:
-        return "Lỗi metadata"
-    if face.status == KioskFaceStatus.GENERATION_INCONSISTENT:
-        return "Dữ liệu không đồng nhất"
-    return "Lỗi nhận diện"
+@dataclass(frozen=True)
+class KioskScene:
+    """Toàn bộ những gì người đứng trước camera nhìn thấy."""
+
+    headline: str
+    detail: str = ""
+    arcs: List[Arc] = field(default_factory=list)
+    tone: str = "ok"
+    hint: Optional[float] = None
+    success: bool = False
 
 
 def format_camera_status(camera_state: CameraState) -> Tuple[str, str]:
@@ -71,118 +46,125 @@ def format_camera_status(camera_state: CameraState) -> Tuple[str, str]:
     return mapping.get(camera_state, ("Trạng thái không xác định", "neutral"))
 
 
-def format_session_status(
-    camera_state: CameraState,
-    session_state: KioskSessionState,
-    liveness: LivenessSnapshot,
-    require_liveness: bool,
-) -> Tuple[str, str]:
-    """Return (label, badge_level) for the main recognition status badge."""
-    if camera_state in (CameraState.STOPPED, CameraState.STARTING):
-        return format_camera_status(camera_state)
-    if camera_state == CameraState.RECONNECTING:
-        return ("Đang kết nối lại camera...", "warning")
-    if camera_state == CameraState.ERROR:
-        return ("Mất kết nối camera", "danger")
-
-    if session_state == KioskSessionState.PENDING_CONFIRM:
-        return ("Chờ xác nhận chấm công", "warning")
-    if session_state == KioskSessionState.TRACKING:
-        if require_liveness and liveness.phase != LivenessPhase.PASSED:
-            return ("Đang xác thực người thật", "info")
-        return ("Sẵn sàng chấm công", "success")
-    return ("Đưa khuôn mặt vào vùng ưu tiên", "info")
-
-
-def format_liveness_instruction(liveness: LivenessSnapshot, require_liveness: bool) -> Tuple[str, str]:
-    """Return (instruction_text, badge_level) driven strictly by LivenessPhase and LivenessChallengeKind."""
-    if not require_liveness:
-        return ("Xác thực người thật: Tắt", "neutral")
-
-    if liveness.phase == LivenessPhase.PASSED:
-        return ("Xác thực người thật thành công", "success")
-    if liveness.phase == LivenessPhase.TIMED_OUT:
-        return ("Quay sai hướng hoặc hết giờ. Vui lòng làm lại", "danger")
-    if liveness.phase == LivenessPhase.RETURN_CENTER:
-        return ("Hãy nhìn thẳng vào camera", "info")
-    if liveness.phase == LivenessPhase.SPOOF_SUSPECTED:
-        return ("Nghi ngờ ảnh/màn hình. Hãy nhìn thẳng, nơi đủ sáng", "danger")
-    if liveness.phase == LivenessPhase.LOCKED:
-        return (f"Sai hướng nhiều lần. Thử lại sau {max(1, int(round(liveness.remaining_sec)))}s", "danger")
-    if liveness.phase == LivenessPhase.CHALLENGE_ACTIVE:
-        challenge_texts = {
-            LivenessChallengeKind.TURN_LEFT: "Vui lòng quay đầu sang TRÁI",
-            LivenessChallengeKind.TURN_RIGHT: "Vui lòng quay đầu sang PHẢI",
-            LivenessChallengeKind.MOVE_CLOSER: "Vui lòng tiến SÁT camera hơn",
-        }
-        base = challenge_texts.get(liveness.challenge, "Vui lòng thực hiện chuyển động khuôn mặt")
-        sec = max(0, int(round(liveness.remaining_sec)))
-        prefix = f"Bước {liveness.step}/{liveness.total_steps}: " if liveness.total_steps > 1 else ""
-        return (f"{prefix}{base} ({sec}s)", "warning")
-    return ("Đứng vào vùng ưu tiên để bắt đầu xác thực", "neutral")
+def format_work_duration(hhmmss: str) -> str:
+    """"08:12:30" -> "8 giờ 12 phút"."""
+    try:
+        hours, minutes, _seconds = (int(p) for p in hhmmss.split(":"))
+    except ValueError:
+        return hhmmss
+    if hours:
+        return f"{hours} giờ {minutes} phút" if minutes else f"{hours} giờ"
+    return f"{minutes} phút"
 
 
 def format_action_label(action: AttendanceAction) -> str:
     if action == AttendanceAction.CHECK_IN:
-        return "CHẤM CÔNG VÀO (CHECK-IN)"
-    return "CHẤM CÔNG RA (CHECK-OUT)"
+        return "Chấm công vào"
+    return "Chấm công ra"
 
 
 def format_cancel_reason(reason: CancelReason) -> str:
     mapping = {
-        CancelReason.USER_CANCELLED: "Người dùng đã hủy xác nhận chấm công.",
-        CancelReason.FACE_LOST: "Đã tự động hủy xác nhận vì khuôn mặt rời khỏi khung hình.",
-        CancelReason.IDENTITY_CHANGED: "Đã tự động hủy xác nhận vì danh tính khuôn mặt thay đổi.",
-        CancelReason.BBOX_DISCONTINUITY: "Đã tự động hủy xác nhận vì vị trí khuôn mặt không liên tục.",
-        CancelReason.STALE_RESULT: "Đã tự động hủy xác nhận vì dữ liệu nhận diện đã quá hạn.",
-        CancelReason.LIVENESS_LOST: "Đã tự động hủy xác nhận vì mất trạng thái xác thực người thật.",
-        CancelReason.SERVICE_ERROR: "Đã tự động hủy xác nhận do lỗi kết nối dịch vụ.",
+        CancelReason.USER_CANCELLED: "Bạn đã hủy lượt chấm công này.",
+        CancelReason.FACE_LOST: "Khuôn mặt rời khỏi khung hình.",
+        CancelReason.IDENTITY_CHANGED: "Có người khác đứng vào khung hình.",
+        CancelReason.BBOX_DISCONTINUITY: "Khuôn mặt di chuyển quá nhanh.",
+        CancelReason.STALE_RESULT: "Máy xử lý chậm hơn bình thường.",
+        CancelReason.LIVENESS_LOST: "Cần xác thực khuôn mặt lại.",
+        CancelReason.SERVICE_ERROR: "Mất kết nối dữ liệu nhân viên.",
     }
-    return mapping.get(reason, "Đã hủy xác nhận chấm công.")
+    return mapping.get(reason, "Lượt chấm công đã bị hủy.")
 
 
-def format_feedback(feedback: AttendanceFeedback) -> Tuple[str, str, str]:
-    """Return (badge_text, badge_level, detail_text) for attendance result panel."""
-    if feedback.status == AttendanceFeedbackStatus.NONE:
-        return ("Chưa có dữ liệu", "neutral", "")
-
+def describe_feedback(feedback: AttendanceFeedback) -> Optional[KioskScene]:
+    """Kết quả vừa chấm công, hoặc None nếu không có gì để báo."""
+    who = feedback.full_name or feedback.employee_id or ""
     if feedback.status == AttendanceFeedbackStatus.SUCCESS:
-        action_text = format_action_label(feedback.action) if feedback.action else "CHẤM CÔNG"
-        parts = [p for p in (feedback.full_name, feedback.employee_id, action_text, feedback.timestamp_str) if p]
-        if feedback.work_duration:
-            parts.append(f"Thời lượng: {feedback.work_duration}")
-        return ("Chấm công thành công", "success", " • ".join(parts))
-
-    if feedback.status == AttendanceFeedbackStatus.CANCELLED:
-        return ("Đã hủy xác nhận", "warning", format_cancel_reason(feedback.cancel_reason))
-
+        clock = feedback.timestamp_str.split(" ")[-1][:5]
+        verb = "Đã ra" if feedback.action == AttendanceAction.CHECK_OUT else "Đã vào"
+        detail = who
+        if feedback.action == AttendanceAction.CHECK_OUT and feedback.work_duration:
+            detail = f"{who}, làm được {format_work_duration(feedback.work_duration)}"
+        return KioskScene(f"{verb} lúc {clock}", detail, [FULL_RING], success=True)
     if feedback.status == AttendanceFeedbackStatus.REJECTED:
-        detail = feedback.message or "Yêu cầu chấm công bị từ chối."
-        return ("Chấm công bị từ chối", "warning", detail)
+        return KioskScene("Chưa ghi nhận", feedback.message or "Yêu cầu bị từ chối.", [FULL_RING], "warn")
+    if feedback.status == AttendanceFeedbackStatus.CANCELLED:
+        return KioskScene("Hãy thử lại", format_cancel_reason(feedback.cancel_reason), tone="warn")
+    if feedback.status == AttendanceFeedbackStatus.ERROR:
+        return KioskScene("Lỗi khi lưu", feedback.message or "Chưa lưu được chấm công.", [FULL_RING], "bad")
+    return None
 
-    detail = feedback.message or "Không thể ghi nhận chấm công do lỗi hệ thống."
-    return ("Lỗi chấm công", "danger", detail)
+
+def _describe_liveness(state: KioskUIState, who: str) -> KioskScene:
+    live = state.liveness
+    span = 90.0 if live.total_steps > 1 else 180.0
+    done: List[Arc] = [(_SIDE_ANGLE[c], span, 1.0) for c in live.completed if c in _SIDE_ANGLE]
+    if live.phase == LivenessPhase.PASSED:
+        return KioskScene("Đã xác thực", who, [FULL_RING])
+    if live.phase == LivenessPhase.CHALLENGE_ACTIVE and live.challenge in _SIDE_ANGLE:
+        side = _SIDE_ANGLE[live.challenge]
+        # Bước mới cùng hướng với bước trước: cung đó sáng lại từ đầu
+        arcs = [a for a in done if a[0] != side] + [(side, span, live.turn_progress)]
+        word = "trái" if live.challenge == LivenessChallengeKind.TURN_LEFT else "phải"
+        again = " lần nữa" if live.challenge in live.completed else ""
+        return KioskScene(f"Quay đầu sang {word}{again}", who, arcs, hint=side)
+    if live.phase == LivenessPhase.TIMED_OUT:
+        reason = "Bạn vừa quay ngược hướng." if live.wrong_turn else "Đã hết thời gian."
+        return KioskScene("Nhìn thẳng để làm lại", reason, [FULL_RING], "warn")
+    if live.phase == LivenessPhase.LOCKED:
+        seconds = max(1, int(round(live.remaining_sec)))
+        return KioskScene(f"Thử lại sau {seconds} giây", "Đã quay ngược hướng nhiều lần.", [FULL_RING], "bad")
+    if live.phase == LivenessPhase.SPOOF_SUSPECTED:
+        return KioskScene("Chưa xác thực được", "Hãy nhìn thẳng và đứng nơi đủ sáng.", [FULL_RING], "bad")
+    return KioskScene("Nhìn thẳng vào camera", who, done)
+
+
+def describe_state(state: KioskUIState) -> KioskScene:
+    """Chọn đúng một thông điệp quan trọng nhất cho thời điểm này."""
+    if state.camera_state != CameraState.RUNNING:
+        return KioskScene(format_camera_status(state.camera_state)[0])
+    result = describe_feedback(state.feedback)
+    if result is not None:
+        return result
+    who = ""
+    if state.selected_employee_id:
+        name = state.selected_full_name or state.selected_employee_id
+        who = f"{name}, {state.selected_employee_id}"
+    if state.already_recorded and not state.is_submitting:
+        return KioskScene("Đã ghi nhận", "Bạn có thể rời đi.", [FULL_RING])
+    if state.session_state == KioskSessionState.PENDING_CONFIRM or state.is_submitting:
+        return KioskScene("Đang ghi nhận", who, [FULL_RING])
+    if state.require_liveness and state.liveness.phase != LivenessPhase.INACTIVE:
+        return _describe_liveness(state, who)
+    if who:
+        return KioskScene("Nhìn thẳng vào camera" if state.require_liveness else "Đã nhận ra bạn", who)
+    statuses = {f.status for f in state.faces}
+    if KioskFaceStatus.AMBIGUOUS in statuses:
+        return KioskScene("Chưa rõ là ai", "Khuôn mặt này khớp nhiều mã nhân viên. Hãy báo quản trị viên.", tone="warn")
+    if KioskFaceStatus.UNKNOWN in statuses:
+        return KioskScene("Chưa nhận ra bạn", "Nhìn thẳng vào camera, hoặc nhờ quản trị viên đăng ký khuôn mặt.")
+    return KioskScene("Đưa khuôn mặt vào vòng tròn")
 
 
 def format_worker_error(event: WorkerErrorEvent) -> Tuple[str, str]:
     """Return (warning_banner_text, severity_level) from structured WorkerErrorCode."""
     code = event.code
     if code == WorkerErrorCode.CAMERA_OPEN_FAILED:
-        return ("Không thể mở camera. Kiểm tra thiết bị camera và nhấn 'Kết nối lại Camera'.", "danger")
+        return ("Không mở được camera. Kiểm tra dây cắm rồi bấm Kết nối lại.", "danger")
     if code == WorkerErrorCode.CAMERA_DISCONNECTED:
-        return ("Camera bị ngắt kết nối. Nhấn 'Kết nối lại Camera' để khôi phục luồng hình ảnh.", "danger")
+        return ("Camera bị ngắt. Bấm Kết nối lại để tiếp tục.", "danger")
     if code == WorkerErrorCode.CAMERA_IN_USE:
-        return ("Camera đang được sử dụng bởi chức năng khác (ví dụ: Đăng ký nhân viên).", "warning")
+        return ("Camera đang được dùng ở cửa sổ khác.", "warning")
     if code == WorkerErrorCode.QDRANT_UNAVAILABLE:
-        return ("Mất kết nối cơ sở dữ liệu vector Qdrant. Không thể nhận diện khuôn mặt lúc này.", "danger")
+        return ("Mất kết nối dữ liệu khuôn mặt (Qdrant). Chưa thể nhận diện lúc này.", "danger")
     if code == WorkerErrorCode.METADATA_UNAVAILABLE:
-        return ("Không thể đọc metadata nhận diện từ Qdrant. Vui lòng kiểm tra trạng thái dịch vụ.", "danger")
+        return ("Không đọc được dữ liệu khuôn mặt (Qdrant). Hãy báo quản trị viên.", "danger")
     if code == WorkerErrorCode.GENERATION_INCONSISTENT:
-        return ("Dữ liệu thế hệ nhân viên không đồng nhất. Liên hệ quản trị viên để đồng bộ.", "warning")
+        return ("Dữ liệu nhân viên đang được cập nhật. Hãy thử lại sau ít giây.", "warning")
     if code == WorkerErrorCode.BACKEND_NOT_INITIALIZED:
-        return ("Hệ thống nhận diện chưa được khởi tạo. Vui lòng khởi động backend trước khi chấm công.", "warning")
+        return ("Ứng dụng đang khởi động. Vui lòng chờ.", "warning")
     if code == WorkerErrorCode.RECOGNITION_ERROR:
-        return ("Lỗi xử lý nhận diện tạm thời. Hệ thống sẽ tự phục hồi ở khung hình kế tiếp.", "warning")
+        return ("Nhận diện gặp lỗi tạm thời, đang thử lại.", "warning")
     if code == WorkerErrorCode.ATTENDANCE_DB_ERROR:
-        return ("Lỗi ghi cơ sở dữ liệu chấm công. Vui lòng thử lại.", "danger")
-    return ("Đã xảy ra sự cố tạm thời ở mô-đun Kiosk.", "warning")
+        return ("Chưa lưu được chấm công. Vui lòng thử lại.", "danger")
+    return ("Có sự cố tạm thời, đang thử lại.", "warning")

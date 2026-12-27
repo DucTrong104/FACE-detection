@@ -163,6 +163,8 @@ LIFECYCLE_MIGRATING = "migrating"
 LIFECYCLE_MIGRATION_FAILED = "migration_failed"
 LIFECYCLE_DELETING = "deleting"
 LIFECYCLE_UNCERTAIN = "uncertain"
+# Máy chủ trung tâm từ chối đăng ký: giữ dữ liệu để đối chiếu nhưng không nhận diện
+LIFECYCLE_LOCKED = "locked"
 
 VALID_LIFECYCLE_STATES = frozenset({
     LIFECYCLE_STAGING_NEW,
@@ -172,6 +174,7 @@ VALID_LIFECYCLE_STATES = frozenset({
     LIFECYCLE_MIGRATION_FAILED,
     LIFECYCLE_DELETING,
     LIFECYCLE_UNCERTAIN,
+    LIFECYCLE_LOCKED,
 })
 
 
@@ -1468,6 +1471,91 @@ class VectorStore:
                 },
             )
             return False
+
+    # ------------------------------------------------------------------
+    # Đồng bộ với máy chủ trung tâm
+    # ------------------------------------------------------------------
+
+    def get_active_vectors(self, employee_id: str) -> List[np.ndarray]:
+        """Vector của thế hệ đang hoạt động, theo thứ tự mẫu."""
+        meta = self.get_employee_meta(employee_id) or {}
+        ids = list(meta.get("active_point_ids") or [])
+        if not ids:
+            return []
+        with self._get_client_lock():
+            points = self._client.retrieve(
+                collection_name=config.QDRANT_COLLECTION, ids=ids, with_payload=True, with_vectors=True
+            )
+        points.sort(key=lambda p: (p.payload or {}).get("sample_index", 0))
+        return [np.asarray(p.vector, dtype=np.float32) for p in points]
+
+    def apply_central_employee(
+        self,
+        employee_id: str,
+        employee_uuid: str,
+        full_name: str,
+        generation_id: str,
+        embeddings: List[np.ndarray],
+    ) -> bool:
+        """
+        Ghi hồ sơ do máy chủ trung tâm phân phối, thay mọi dữ liệu cũ của mã này.
+        Chạy lại sau khi bị ngắt giữa chừng vẫn cho kết quả đúng. Trả về False nếu đã có sẵn.
+        """
+        eid = normalize_employee_id(employee_id)
+        with acquire_registration_lock():
+            meta = self.get_employee_meta(eid) or {}
+            if (
+                meta.get("lifecycle_state") == LIFECYCLE_GENERATION_READY
+                and meta.get("active_generation") == generation_id
+                and meta.get("full_name") == full_name
+            ):
+                return False
+            previous = self.get_all_employee_points_raw(eid)
+            # Điểm dở dang của chính thế hệ này (lần ghi trước bị ngắt); thế hệ cũ vẫn phục vụ tới khi kích hoạt
+            self.delete_points([p["point_id"] for p in previous if p.get("generation_id") == generation_id])
+            ids = self.add_multiple_embeddings(
+                eid, full_name, embeddings,
+                extra_payload={"employee_uuid": employee_uuid, "generation_id": generation_id},
+            )
+            digest, sorted_ids = self.verify_generation_points(eid, generation_id, ids, expected_uuid=employee_uuid)
+            self.upsert_employee_meta(eid, {
+                "employee_uuid": employee_uuid,
+                "full_name": full_name,
+                "active_generation": generation_id,
+                "active_point_ids": sorted_ids,
+                "expected_count": len(sorted_ids),
+                "generation_digest": digest,
+                "staging_generation": None,
+                "staging_op_id": None,
+                "staging_expires_at": None,
+                "retired_generations": [],
+                "state_version": int(meta.get("state_version", 0)) + 1,
+                "lifecycle_state": LIFECYCLE_GENERATION_READY,
+                "last_committed_op_id": None,
+                "model_version": config.INSIGHTFACE_MODEL,
+            })
+            self.delete_points([p["point_id"] for p in previous if p.get("generation_id") != generation_id])
+        return True
+
+    def lock_employee(self, employee_id: str, employee_uuid: str) -> bool:
+        """Ngừng nhận diện nhân viên bị máy chủ từ chối. Bỏ qua nếu mã đã thuộc về người khác."""
+        with acquire_registration_lock():
+            meta = self.get_employee_meta(employee_id)
+            if meta is None or meta.get("employee_uuid") != employee_uuid:
+                return False
+            meta.update(lifecycle_state=LIFECYCLE_LOCKED, state_version=int(meta.get("state_version", 0)) + 1)
+            self.upsert_employee_meta(employee_id, meta)
+        return True
+
+    def remove_central_employee(self, employee_id: str, employee_uuid: str) -> bool:
+        """Xóa khuôn mặt của nhân viên đã bị vô hiệu hóa trên máy chủ."""
+        with acquire_registration_lock():
+            meta = self.get_employee_meta(employee_id)
+            if meta is None or meta.get("employee_uuid") != employee_uuid:
+                return False
+            self.delete_employee(employee_id)
+            self.delete_employee_meta(employee_id)
+        return True
 
     def employee_exists(self, employee_id: str, include_unnormalized: bool = False) -> bool:
         """Kiểm tra mã nhân viên đã tồn tại trong Qdrant hay chưa."""

@@ -1,38 +1,37 @@
-"""Sidebar navigation widget."""
+"""Thanh điều hướng bên trái của khu quản trị."""
 
 from typing import Dict, List, Tuple
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QLabel, QPushButton, QVBoxLayout
 
 
 class Sidebar(QFrame):
-    """Vertical navigation sidebar emitting route keys on button click."""
+    """Danh sách trang và nút mở màn hình chấm công."""
 
     route_selected = Signal(str)
+    switch_mode_requested = Signal()
 
     def __init__(self, items: List[Tuple[str, str]], title: str = "Hệ thống", parent=None):
         super().__init__(parent)
         self.setObjectName("Sidebar")
-        self.setFixedWidth(220)
+        self.setFixedWidth(228)
         self._buttons: Dict[str, QPushButton] = {}
         self._active_route: str = ""
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 18, 14, 18)
-        layout.setSpacing(6)
+        layout.setContentsMargins(16, 30, 16, 24)
+        layout.setSpacing(4)
 
         brand = QLabel(title)
-        brand.setObjectName("HeadingLabel")
+        brand.setObjectName("SectionLabel")
+        brand.setContentsMargins(14, 0, 0, 0)
         layout.addWidget(brand)
-
-        sub = QLabel("Chấm công khuôn mặt")
-        sub.setObjectName("MutedLabel")
-        layout.addWidget(sub)
-        layout.addSpacing(12)
+        layout.addSpacing(22)
 
         for route_key, label in items:
             btn = QPushButton(label)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setProperty("navButton", True)
             btn.setProperty("navActive", False)
             btn.clicked.connect(lambda _checked=False, k=route_key: self._on_click(k))
@@ -40,6 +39,10 @@ class Sidebar(QFrame):
             self._buttons[route_key] = btn
 
         layout.addStretch(1)
+        self.btn_kiosk = QPushButton("Mở chấm công")
+        self.btn_kiosk.setProperty("variant", "primary")
+        self.btn_kiosk.clicked.connect(self.switch_mode_requested.emit)
+        layout.addWidget(self.btn_kiosk)
         if items:
             self.set_active_route(items[0][0])
 

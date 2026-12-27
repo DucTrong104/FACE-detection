@@ -1,0 +1,5 @@
+# Chỉ đưa đúng phần máy chủ vào image, không mang theo .venv, dữ liệu hay .env
+*
+!central
+!requirements-central.txt
+**/__pycache__

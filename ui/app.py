@@ -5,22 +5,22 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from loguru import logger
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
 from application.resources.resource_container import ResourceContainer
 from application.services.auth_service import AdminAuthService
 from ui.components.auth_dialog import AdminAuthDialog
 from ui.main_window import MainWindow
-from ui.theme.fonts import get_app_font
+from ui.theme.fonts import app_font, load_fonts
 
-_THEME_PATH = Path(__file__).resolve().parent / "theme" / "dark.qss"
+_THEME_PATH = Path(__file__).resolve().parent / "theme" / "app.qss"
 
 
-def load_dark_stylesheet() -> str:
-    """Read the dark enterprise QSS stylesheet."""
+def load_stylesheet() -> str:
+    """Đọc stylesheet chung của ứng dụng."""
     if _THEME_PATH.exists():
-        return _THEME_PATH.read_text(encoding="utf-8")
+        return _THEME_PATH.read_text(encoding="utf-8").replace("@THEME@", _THEME_PATH.parent.as_posix())
     return ""
 
 
@@ -48,8 +48,13 @@ def create_application(
         app = QApplication(argv if argv is not None else sys.argv)
 
     app.setApplicationName("HeThongChamCong")
-    app.setFont(get_app_font())
-    qss = load_dark_stylesheet()
+    app.setStyle("Fusion")
+    hints = app.styleHints()
+    if hasattr(hints, "setColorScheme"):
+        hints.setColorScheme(Qt.ColorScheme.Light)  # không để chế độ tối của Windows trộn màu vào
+    load_fonts()
+    app.setFont(app_font())
+    qss = load_stylesheet()
     if qss:
         app.setStyleSheet(qss)
 

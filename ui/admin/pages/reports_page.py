@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from application.controllers.admin_controller import AdminController
-from ui.components.data_table import DataTable
+from ui.components.data_table import DataTable, date_text
 from ui.components.dialogs import show_error, show_info, show_warning
 from ui.components.stat_card import StatCard
 
@@ -36,14 +36,14 @@ class ReportsPage(QWidget):
         self._export_done.connect(self._on_export_result)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setContentsMargins(36, 30, 36, 28)
         layout.setSpacing(14)
 
-        header = QLabel("Báo cáo & Xuất CSV")
+        header = QLabel("Báo cáo")
         header.setObjectName("HeadingLabel")
         layout.addWidget(header)
 
-        desc = QLabel("Xem trước dữ liệu theo khoảng ngày/nhân viên và xuất báo cáo CSV (UTF-8 BOM cho Excel).")
+        desc = QLabel("Tổng hợp giờ làm và xuất ra file mở được bằng Excel.")
         desc.setObjectName("MutedLabel")
         layout.addWidget(desc)
 
@@ -55,23 +55,23 @@ class ReportsPage(QWidget):
         fl.setSpacing(8)
 
         self.edt_search = QLineEdit()
-        self.edt_search.setPlaceholderText("Mã NV / Họ tên...")
+        self.edt_search.setPlaceholderText("Tìm theo mã hoặc họ tên")
         fl.addWidget(self.edt_search, 1)
 
-        today_q = QDate.fromString(self.controller.today_vn(), "yyyy-MM-dd")
-        fl.addWidget(QLabel("Từ ngày:"))
+        today_q = QDate.fromString(self.controller.today_vn(), "dd/MM/yyyy")
+        fl.addWidget(QLabel("Từ"))
         self.dt_start = QDateEdit(today_q)
         self.dt_start.setCalendarPopup(True)
-        self.dt_start.setDisplayFormat("yyyy-MM-dd")
+        self.dt_start.setDisplayFormat("dd/MM/yyyy")
         fl.addWidget(self.dt_start)
 
-        fl.addWidget(QLabel("Đến ngày:"))
+        fl.addWidget(QLabel("đến"))
         self.dt_end = QDateEdit(today_q)
         self.dt_end.setCalendarPopup(True)
-        self.dt_end.setDisplayFormat("yyyy-MM-dd")
+        self.dt_end.setDisplayFormat("dd/MM/yyyy")
         fl.addWidget(self.dt_end)
 
-        self.chk_all = QCheckBox("Toàn bộ")
+        self.chk_all = QCheckBox("Tất cả ngày")
         self.chk_all.toggled.connect(self._toggle_dates)
         fl.addWidget(self.chk_all)
 
@@ -79,7 +79,7 @@ class ReportsPage(QWidget):
         self.btn_preview.clicked.connect(self.refresh_data)
         fl.addWidget(self.btn_preview)
 
-        self.btn_export = QPushButton("⬇ Xuất CSV")
+        self.btn_export = QPushButton("Xuất Excel (CSV)")
         self.btn_export.setProperty("variant", "primary")
         self.btn_export.clicked.connect(self.export_csv)
         fl.addWidget(self.btn_export)
@@ -89,20 +89,21 @@ class ReportsPage(QWidget):
         # KPI cards
         kpis = QHBoxLayout()
         kpis.setSpacing(12)
-        self.card_total = StatCard("Tổng bản ghi", "—", "Khớp bộ lọc")
-        self.card_completed = StatCard("Đã Check-out", "—", "Hoàn tất ca")
-        self.card_open = StatCard("Chưa Check-out", "—", "Phiên đang mở")
-        self.card_hours = StatCard("Tổng giờ làm", "—", "Trong bản xem trước")
+        self.card_total = StatCard("Lượt chấm công", "–", " ")
+        self.card_completed = StatCard("Đã ra", "–", " ")
+        self.card_open = StatCard("Chưa ra", "–", " ")
+        self.card_hours = StatCard("Tổng giờ làm", "–", " ")
         for c in (self.card_total, self.card_completed, self.card_open, self.card_hours):
             kpis.addWidget(c)
         layout.addLayout(kpis)
 
-        self.lbl_status = QLabel("Chọn điều kiện lọc rồi nhấn 'Xem trước' hoặc 'Xuất CSV'.")
+        self.lbl_status = QLabel("Chọn khoảng ngày rồi bấm Xem trước.")
         self.lbl_status.setObjectName("MutedLabel")
         layout.addWidget(self.lbl_status)
 
         self.table = DataTable(
-            ["Ngày", "Mã NV", "Họ và tên", "Check-in", "Check-out", "Thời gian làm", "Ghi chú"]
+            ["Ngày", "Mã nhân viên", "Họ và tên", "Giờ vào", "Giờ ra", "Thời gian làm", "Ghi chú"],
+            widths=[115, 130, None, 95, 95, 125, 150],
         )
         layout.addWidget(self.table, 1)
 
@@ -120,7 +121,7 @@ class ReportsPage(QWidget):
 
     def refresh_data(self) -> None:
         if not self.controller.is_initialized:
-            self.lbl_status.setText("Hệ thống backend chưa khởi tạo.")
+            self.lbl_status.setText("Ứng dụng đang khởi động.")
             return
         start_d, end_d, search_q = self._get_filters()
         self.lbl_status.setText("Đang tổng hợp báo cáo...")
@@ -145,25 +146,25 @@ class ReportsPage(QWidget):
         open_cnt = len(records) - completed
         total_sec = sum(int(r.get("work_seconds") or 0) for r in records if r.get("check_out_vn"))
 
-        self.card_total.set_value(str(total), f"Xem trước: {len(records)}")
-        self.card_completed.set_value(str(completed), "Trong bản xem trước")
-        self.card_open.set_value(str(open_cnt), "Trong bản xem trước")
-        self.card_hours.set_value(self.controller.format_duration(total_sec), "Tổng thời lượng")
+        self.card_total.set_value(str(total), f"Đang xem {len(records)} lượt")
+        self.card_completed.set_value(str(completed))
+        self.card_open.set_value(str(open_cnt))
+        self.card_hours.set_value(self.controller.format_duration(total_sec))
 
         rows = [
             (
-                r.get("date") or "",
+                date_text(r.get("date")),
                 r.get("employee_id") or "",
                 r.get("full_name") or "",
-                r.get("check_in_vn") or "--",
+                r.get("check_in_vn") or "–",
                 r.get("check_out_vn") or "Chưa ra",
-                r.get("work_duration") if r.get("check_out_vn") else "--",
+                r.get("work_duration") if r.get("check_out_vn") else "–",
                 r.get("note") or "",
             )
             for r in records
         ]
         self.table.set_rows(rows)
-        self.lbl_status.setText(f"Đã tải {len(records)} / {total} bản ghi để xem trước.")
+        self.lbl_status.setText("" if len(records) == total else f"Bảng chỉ hiện {len(records)} trong {total} lượt. File xuất ra có đủ.")
 
     def export_csv(self) -> None:
         if not self.controller.is_initialized:

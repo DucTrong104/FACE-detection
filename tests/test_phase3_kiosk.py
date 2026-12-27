@@ -402,14 +402,14 @@ class TestPhase3KioskControllerAndUI(unittest.TestCase):
             self.assertFalse(win.confirmation_panel.isHidden())
             self.assertIn("Phạm Thị Ánh Tuyết", win.confirm_employee_label.text())
             self.assertIn("EMP07", win.confirm_employee_label.text())
-            self.assertIn("CHECK-IN", win.confirm_action_label.text())
+            self.assertIn("vào", win.confirm_action_label.text())
 
             # Confirm attendance via controller
             res = ctrl.confirm_attendance(now=200.5)
             self._app.processEvents()
             self.assertTrue(res.ok, res.message)
             self.assertTrue(win.confirmation_panel.isHidden())
-            self.assertEqual(win.result_badge.text(), "Chấm công thành công")
+            self.assertIn("Đã vào lúc", win.headline_label.text())
 
         # Window close teardown stops timers & workers cleanly
         win.close()

@@ -206,14 +206,34 @@ class Config:
     # --- Chấm công ---
     # Phiên mở lâu hơn mức này được coi là quên check-out (không phải ca qua đêm).
     MAX_SHIFT_HOURS: float  = float(os.getenv("MAX_SHIFT_HOURS", 12))
+    # Số giây tối thiểu giữa hai lần chấm công của cùng một người
+    ATTENDANCE_COOLDOWN_SEC: int = max(1, int(os.getenv("ATTENDANCE_COOLDOWN_SEC", 300)))
+    # true: tự chọn vào/ra và ghi ngay sau khi xác thực người thật; false: phải bấm nút và xác nhận
+    AUTO_ATTENDANCE: bool   = os.getenv("AUTO_ATTENDANCE", "true").strip().lower() in ("1", "true", "yes", "on")
 
     # --- Chống giả mạo ---
     # Số lần quay đầu ngẫu nhiên liên tiếp phải làm đúng.
     LIVENESS_STEPS: int     = max(1, int(os.getenv("LIVENESS_STEPS", 2)))
+    # Thời gian cho mỗi hướng quay; máy chạy CPU yếu cần nhiều hơn
+    LIVENESS_TIMEOUT_SEC: float = max(3.0, float(os.getenv("LIVENESS_TIMEOUT_SEC", 12)))
     ANTISPOOF_ENABLED: bool = os.getenv("ANTISPOOF_ENABLED", "true").strip().lower() in (
         "1", "true", "yes", "on"
     )
     ANTISPOOF_THRESHOLD: float = float(os.getenv("ANTISPOOF_THRESHOLD", 0.5))
+
+    # --- Đồng bộ với máy chủ trung tâm (docs/central_sync.md) ---
+    SYNC_ENABLED: bool      = os.getenv("SYNC_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+    SYNC_SERVER_URL: str    = os.getenv("SYNC_SERVER_URL", "").strip().rstrip("/")
+    SYNC_DEVICE_TOKEN: str  = os.getenv("SYNC_DEVICE_TOKEN", "").strip()
+    # Chứng chỉ gốc nội bộ của máy chủ (root.crt); để trống nếu dùng chứng chỉ công khai
+    SYNC_CA_FILE: str       = _project_path(os.environ["SYNC_CA_FILE"].strip()) if (
+        os.getenv("SYNC_CA_FILE") or ""
+    ).strip() else ""
+    SYNC_INTERVAL_SEC: float = float(os.getenv("SYNC_INTERVAL_SEC", 10))
+    # Chỉ bật khi thử nghiệm: cho phép gửi token và dữ liệu khuôn mặt qua HTTP không mã hóa
+    SYNC_ALLOW_INSECURE_HTTP: bool = os.getenv("SYNC_ALLOW_INSECURE_HTTP", "false").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
 
     # Provider được tự động resolve — GPU nếu có, fallback CPU
     PROVIDERS: list         = _resolve_providers()

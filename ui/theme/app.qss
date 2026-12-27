@@ -1,0 +1,118 @@
+/* Khu quản trị: nền sáng. Màn hình chấm công: nền tối (#Kiosk). */
+
+QWidget {
+    background-color: #ECEFEC;
+    color: #141917;
+    font-family: "Be Vietnam Pro", "Segoe UI", Arial;
+    font-size: 14px;
+}
+QLabel, QCheckBox { background: transparent; }
+
+QLabel#HeadingLabel { font-size: 24px; font-weight: 600; }
+QLabel#SectionLabel { font-size: 16px; font-weight: 600; }
+QLabel#MutedLabel { color: #5B6661; }
+QLabel#FigureLabel { font-size: 28px; font-weight: 600; }
+QLabel#HeroFigure { font-size: 76px; font-weight: 600; color: #135C46; }
+QLabel#HeroText { font-size: 22px; font-weight: 500; }
+
+QFrame#Sidebar { background-color: #ECEFEC; border: none; border-right: 1px solid #D5DBD6; }
+QFrame#SurfaceCard { background-color: #FAFBF9; border: none; border-radius: 12px; }
+QFrame#SurfaceCard QLabel { background: transparent; }
+QFrame#StatCard { background: transparent; border: none; }
+QFrame#NoticeBar { background-color: #F7E3DF; border: none; border-radius: 10px; }
+QFrame#NoticeBar QLabel { color: #A8261C; font-weight: 500; }
+
+QPushButton {
+    background-color: #FAFBF9;
+    color: #141917;
+    border: 1px solid #C3CBC6;
+    border-radius: 8px;
+    padding: 8px 16px;
+    font-weight: 500;
+}
+QPushButton:hover { border-color: #5B6661; }
+QPushButton:pressed { background-color: #DFE5E1; }
+QPushButton:focus { border: 2px solid #135C46; padding: 7px 15px; }
+QPushButton:disabled { color: #98A39E; border-color: #D5DBD6; background-color: #ECEFEC; }
+QPushButton[variant="primary"] { background-color: #135C46; border-color: #135C46; color: #FFFFFF; }
+QPushButton[variant="primary"]:hover { background-color: #0E4736; }
+QPushButton[variant="primary"]:focus { border: 2px solid #141917; }
+QPushButton[variant="primary"]:disabled { background-color: #9DB5AB; border-color: #9DB5AB; }
+QPushButton[variant="danger"] { color: #A8261C; }
+
+QPushButton[navButton="true"] {
+    background-color: transparent;
+    border: 1px solid transparent;
+    text-align: left;
+    padding: 10px 14px;
+    color: #5B6661;
+}
+QPushButton[navButton="true"]:hover { color: #141917; }
+QPushButton[navButton="true"]:focus { border: 1px solid #5B6661; }
+QPushButton[navActive="true"] { background-color: #FAFBF9; color: #141917; font-weight: 600; }
+
+QTableWidget {
+    background-color: #FAFBF9;
+    border: none;
+    border-radius: 12px;
+    padding: 4px 8px;
+    selection-background-color: #CFE0D8;
+    selection-color: #141917;
+    outline: none;
+}
+QTableWidget::item { padding: 0 10px; border: none; border-bottom: 1px solid #E4E9E5; }
+QHeaderView, QHeaderView::section, QTableCornerButton::section {
+    background-color: #FAFBF9;
+    color: #5B6661;
+    border: none;
+    font-weight: 500;
+}
+QHeaderView::section { padding: 12px 10px; border-bottom: 1px solid #C3CBC6; }
+
+QLineEdit, QDateEdit, QComboBox, QListWidget {
+    background-color: #FFFFFF;
+    border: 1px solid #C3CBC6;
+    border-radius: 8px;
+    padding: 8px 12px;
+    color: #141917;
+    selection-background-color: #135C46;
+    selection-color: #FFFFFF;
+}
+QLineEdit:focus, QDateEdit:focus, QComboBox:focus { border: 2px solid #135C46; padding: 7px 11px; }
+QLineEdit:read-only, QDateEdit:disabled { color: #5B6661; background-color: #ECEFEC; }
+
+QDateEdit::drop-down, QComboBox::drop-down { border: none; width: 26px; }
+QDateEdit::down-arrow, QComboBox::down-arrow { image: url("@THEME@/icons/chevron.png"); width: 16px; height: 16px; }
+
+QCheckBox { spacing: 8px; }
+QCheckBox::indicator { width: 18px; height: 18px; border: 1px solid #7F8A85; border-radius: 5px; background-color: #FFFFFF; }
+QCheckBox::indicator:hover, QCheckBox::indicator:focus { border-color: #135C46; }
+QCheckBox::indicator:checked { background-color: #135C46; border-color: #135C46; image: url("@THEME@/icons/check.png"); }
+
+QTabWidget::pane { border: none; }
+QTabBar::tab { background: transparent; color: #5B6661; padding: 10px 16px; border-bottom: 2px solid transparent; }
+QTabBar::tab:selected { color: #141917; font-weight: 600; border-bottom-color: #135C46; }
+
+QScrollArea { border: none; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
+QScrollBar::handle:vertical { background: #C3CBC6; border-radius: 5px; min-height: 32px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+/* ---- Nền tối: màn hình chấm công và hộp thoại chụp ảnh ---- */
+#Kiosk { background-color: #0C0F0E; }
+#Kiosk QWidget { background-color: transparent; color: #F1F4F2; }
+#Kiosk QLabel#KioskClock { font-size: 34px; font-weight: 600; }
+#Kiosk QLabel#KioskDate, #Kiosk QLabel#KioskDetail { color: #98A39E; }
+#Kiosk QLabel#KioskDate { font-size: 14px; }
+#Kiosk QLabel#KioskHeadline { font-size: 34px; font-weight: 600; }
+#Kiosk QLabel#KioskDetail { font-size: 18px; }
+#Kiosk QPushButton { background-color: transparent; border: 1px solid #3A4340; color: #C9D1CD; }
+#Kiosk QPushButton:hover { border-color: #98A39E; color: #FFFFFF; }
+#Kiosk QPushButton:focus { border: 2px solid #F1F4F2; }
+#Kiosk QPushButton:disabled { color: #56605C; border-color: #262D2A; }
+#Kiosk QPushButton[variant="primary"] { background-color: #F1F4F2; border-color: #F1F4F2; color: #0C0F0E; }
+#Kiosk QPushButton[variant="primary"]:hover { background-color: #FFFFFF; }
+#Kiosk QPushButton[variant="primary"]:disabled { background-color: #262D2A; border-color: #262D2A; color: #6E7974; }
+#Kiosk QFrame#WarningBanner { background-color: #35201C; border-radius: 10px; }
+#Kiosk QFrame#WarningBanner QLabel { color: #F6C4BC; }
