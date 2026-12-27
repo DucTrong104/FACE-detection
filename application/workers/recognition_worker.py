@@ -515,6 +515,8 @@ class RecognitionWorker:
                 passed=liv_state.passed,
                 timed_out=liv_state.timed_out,
                 wrong_turn=liv_state.wrong_turn,
+                turn_progress=liv_state.turn_progress,
+                completed=tuple(_CHALLENGE_MAP[c] for c in liv_state.completed),
                 step=liv_state.step,
                 total_steps=liv_state.total_steps,
             )

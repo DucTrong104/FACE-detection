@@ -37,8 +37,8 @@ from core.config import config
 # GMT+7
 TZ_VN = timezone(timedelta(hours=7))
 
-# Thời gian tối thiểu giữa 2 lần chấm công thành công (5 phút = 300 giây)
-COOLDOWN_SEC = 300
+# Thời gian tối thiểu giữa 2 lần chấm công thành công (mặc định 5 phút)
+COOLDOWN_SEC = config.ATTENDANCE_COOLDOWN_SEC
 MIN_INTERVAL_SEC = COOLDOWN_SEC
 
 # Giới hạn tối đa cho một ca làm việc qua đêm; quá mức này là quên check-out
@@ -249,6 +249,32 @@ class AttendanceDB:
         """Thực hiện CHECK_OUT tường minh, từ chối nếu chưa có CHECK_IN hợp lệ."""
         return self.record(employee_id, full_name, action_mode="check_out")
 
+    @staticmethod
+    def _find_open_session(conn, employee_id: str, now_vn: datetime, today_vn: str) -> Optional[sqlite3.Row]:
+        """Phiên chưa ra còn hiệu lực: của hôm nay, hoặc ca qua đêm chưa quá MAX_SHIFT_HOURS."""
+        row = conn.execute(
+            "SELECT * FROM attendance "
+            "WHERE employee_id=? AND (check_out IS NULL OR check_out='unknown') "
+            "ORDER BY id DESC LIMIT 1",
+            (employee_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        row_date = row["date"] or today_vn
+        if row_date == today_vn:
+            return row
+        if row["check_in"]:
+            open_age = (now_vn - _parse_db_time(row["check_in"], row_date)).total_seconds()
+            if 0 <= open_age <= OVERNIGHT_SHIFT_MAX_SEC:
+                return row
+        return None
+
+    def next_action(self, employee_id: str) -> str:
+        """Lượt chấm công tiếp theo của nhân viên: "check_out" nếu đang có phiên mở, ngược lại "check_in"."""
+        with closing(self._conn()) as conn:
+            open_row = self._find_open_session(conn, employee_id, _to_vn(_now_utc()), _today_vn())
+        return "check_in" if open_row is None else "check_out"
+
     def record(
         self,
         employee_id: str,
@@ -283,23 +309,7 @@ class AttendanceDB:
         try:
             logger.debug(f"DB write attempt | emp={employee_id} | mode={action_mode} | date={today_vn}")
             with self._transaction() as conn:
-                candidate_open = conn.execute(
-                    "SELECT * FROM attendance "
-                    "WHERE employee_id=? AND (check_out IS NULL OR check_out='unknown') "
-                    "ORDER BY id DESC LIMIT 1",
-                    (employee_id,)
-                ).fetchone()
-
-                open_row = None
-                if candidate_open is not None:
-                    row_date = candidate_open["date"] or today_vn
-                    if row_date == today_vn:
-                        open_row = candidate_open
-                    elif candidate_open["check_in"]:
-                        cand_ci_vn = _parse_db_time(candidate_open["check_in"], row_date)
-                        open_age = (now_vn - cand_ci_vn).total_seconds()
-                        if 0 <= open_age <= OVERNIGHT_SHIFT_MAX_SEC:
-                            open_row = candidate_open
+                open_row = self._find_open_session(conn, employee_id, now_vn, today_vn)
 
                 latest_row = conn.execute(
                     # Theo giờ thay vì id: phiên từ máy khác có thể được thêm vào muộn hơn
@@ -334,7 +344,7 @@ class AttendanceDB:
                                 rem_m, rem_s = divmod(rem_total, 60)
                                 return {
                                     "action"       : "rejected",
-                                    "message"      : f"Vui lòng chờ {rem_m} phút {rem_s:02d} giây trước khi check-in",
+                                    "message"      : f"Vui lòng chờ {rem_m} phút {rem_s:02d} giây rồi chấm công vào",
                                     "date"         : today_vn,
                                     "check_in_vn"  : None,
                                     "check_out_vn" : None,
@@ -408,7 +418,7 @@ class AttendanceDB:
                     rem_m, rem_s = divmod(rem_total, 60)
                     return {
                         "action"       : "rejected",
-                        "message"      : f"Vui lòng chờ {rem_m} phút {rem_s:02d} giây trước khi check-out",
+                        "message"      : f"Vui lòng chờ {rem_m} phút {rem_s:02d} giây rồi chấm công ra",
                         "date"         : today_vn,
                         "check_in_vn"  : ci_vn.strftime("%H:%M:%S"),
                         "check_out_vn" : None,

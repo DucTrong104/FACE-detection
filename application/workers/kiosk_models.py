@@ -247,6 +247,8 @@ class LivenessSnapshot:
     wrong_turn: bool = False
     step: int = 1
     total_steps: int = 1
+    turn_progress: float = 0.0
+    completed: Tuple[LivenessChallengeKind, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -337,4 +339,6 @@ class KioskUIState:
     fps: float = 0.0
     require_liveness: bool = True
     is_submitting: bool = False
+    auto_attendance: bool = False
+    already_recorded: bool = False
     state_version: int = 0

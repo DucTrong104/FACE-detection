@@ -1,147 +1,190 @@
-"""Admin Dashboard overview page (Phase 2)."""
+"""Trang Tổng quan: hôm nay ai đang làm, ai đã về, ai chưa vào."""
 
-from typing import Optional
+from datetime import datetime
+from typing import Dict, List, Optional
 
-from PySide6.QtWidgets import (
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from application.controllers.admin_controller import AdminController
-from ui.components.data_table import DataTable
-from ui.components.stat_card import StatCard
-from ui.components.status_badge import StatusBadge
+from ui.components.day_timeline import DayRow, DayTimeline
+
+_WEEKDAYS = ("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật")
+
+
+def _minutes(clock: Optional[str]) -> Optional[int]:
+    if not clock:
+        return None
+    hours, minutes = clock.split(":")[:2]
+    return int(hours) * 60 + int(minutes)
+
+
+def build_day_rows(records: List[Dict], employees: Dict[str, str]) -> List[DayRow]:
+    """Gộp các phiên trong ngày theo người. Đang làm xếp trước, rồi đã về, cuối cùng là chưa vào."""
+    rows = {emp_id: DayRow(emp_id, name) for emp_id, name in employees.items()}
+    for rec in sorted(records, key=lambda r: r.get("check_in_vn") or ""):
+        start = _minutes(rec.get("check_in_vn"))
+        if start is None:
+            continue
+        emp_id = rec.get("employee_id") or ""
+        row = rows.setdefault(emp_id, DayRow(emp_id, rec.get("full_name") or emp_id))
+        end = _minutes(rec.get("check_out_vn"))
+        if end is not None and end < start:
+            end += 24 * 60  # ca qua đêm
+        row.spans.append((start, end))
+    return sorted(
+        rows.values(),
+        key=lambda r: (0 if r.is_working else 1 if r.spans else 2, r.spans[0][0] if r.spans else 0, r.full_name),
+    )
 
 
 class DashboardPage(QWidget):
-    """Trang Tổng quan: KPI nhân viên, chấm công hôm nay và trạng thái hệ thống."""
-
     route_key = "dashboard"
+    REFRESH_MS = 15000
 
     def __init__(self, controller: AdminController, parent=None):
         super().__init__(parent)
         self.controller = controller
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(16)
+        layout.setContentsMargins(36, 30, 36, 28)
+        layout.setSpacing(0)
 
-        # Header row
-        header_row = QHBoxLayout()
-        title_box = QVBoxLayout()
-        title = QLabel("Tổng quan hệ thống")
-        title.setObjectName("HeadingLabel")
-        subtitle = QLabel("Thống kê nhân viên, lượt chấm công trong ngày (GMT+7) và tình trạng tài nguyên.")
-        subtitle.setObjectName("MutedLabel")
-        title_box.addWidget(title)
-        title_box.addWidget(subtitle)
-        header_row.addLayout(title_box, 1)
+        top = QHBoxLayout()
+        self.lbl_date = QLabel("")
+        self.lbl_date.setObjectName("HeadingLabel")
+        top.addWidget(self.lbl_date, 1)
+        self.btn_refresh = QPushButton("Cập nhật")
+        self.btn_refresh.clicked.connect(lambda: self.refresh_data())
+        top.addWidget(self.btn_refresh)
+        layout.addLayout(top)
+        layout.addSpacing(10)
 
-        self.btn_refresh = QPushButton("↻ Làm mới")
-        self.btn_refresh.setProperty("variant", "primary")
-        self.btn_refresh.clicked.connect(self.refresh_data)
-        header_row.addWidget(self.btn_refresh)
-        layout.addLayout(header_row)
+        hero = QHBoxLayout()
+        hero.setSpacing(20)
+        self.lbl_working = QLabel("–")
+        self.lbl_working.setObjectName("HeroFigure")
+        hero.addWidget(self.lbl_working)
+        words = QVBoxLayout()
+        words.setSpacing(2)
+        words.addStretch(1)
+        self.lbl_headline = QLabel("người đang làm việc")
+        self.lbl_headline.setObjectName("HeroText")
+        self.lbl_summary = QLabel("")
+        self.lbl_summary.setObjectName("MutedLabel")
+        words.addWidget(self.lbl_headline)
+        words.addWidget(self.lbl_summary)
+        words.addStretch(1)
+        hero.addLayout(words, 1)
+        layout.addLayout(hero)
+        layout.addSpacing(10)
 
-        # KPI Cards
-        cards = QHBoxLayout()
-        cards.setSpacing(12)
-        self.card_total_emp = StatCard("Tổng nhân viên", "—", "Dữ liệu từ Qdrant")
-        self.card_checked_in = StatCard("Nhân viên đã vào", "—", f"Ngày {self.controller.today_vn()}")
-        self.card_open_sessions = StatCard("Phiên đang mở", "—", "Chưa Check-out")
-        self.card_system = StatCard("Trạng thái hệ thống", "Chờ", "Qdrant / SQLite / Model")
-        for c in (
-            self.card_total_emp,
-            self.card_checked_in,
-            self.card_open_sessions,
-            self.card_system,
-        ):
-            cards.addWidget(c)
-        layout.addLayout(cards)
+        self.notice = QFrame()
+        self.notice.setObjectName("NoticeBar")
+        notice_layout = QHBoxLayout(self.notice)
+        notice_layout.setContentsMargins(16, 10, 16, 10)
+        self.lbl_notice = QLabel("")
+        self.lbl_notice.setWordWrap(True)
+        notice_layout.addWidget(self.lbl_notice)
+        self.notice.hide()
+        layout.addWidget(self.notice)
+        layout.addSpacing(8)
 
-        # System health banner card
-        health_card = QFrame()
-        health_card.setObjectName("SurfaceCard")
-        health_layout = QHBoxLayout(health_card)
-        health_layout.setContentsMargins(16, 12, 16, 12)
-        self.lbl_health_msg = QLabel("Nhấn 'Làm mới' để tải dữ liệu khi hệ thống đã khởi tạo.")
-        self.lbl_health_msg.setObjectName("MutedLabel")
-        health_layout.addWidget(self.lbl_health_msg, 1)
-        self.badge_qdrant = StatusBadge("Qdrant: —", level="neutral")
-        self.badge_sqlite = StatusBadge("SQLite: —", level="neutral")
-        self.badge_models = StatusBadge("Model: —", level="neutral")
-        health_layout.addWidget(self.badge_qdrant)
-        health_layout.addWidget(self.badge_sqlite)
-        health_layout.addWidget(self.badge_models)
-        layout.addWidget(health_card)
+        self.timeline = DayTimeline()
+        card = QFrame()
+        card.setObjectName("SurfaceCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(24, 14, 16, 14)
+        self.lbl_empty = QLabel("Chưa có nhân viên. Vào trang Nhân viên để đăng ký người đầu tiên.")
+        self.lbl_empty.setObjectName("MutedLabel")
+        self.lbl_empty.hide()
+        card_layout.addWidget(self.lbl_empty)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        holder = QWidget()
+        holder_layout = QVBoxLayout(holder)
+        holder_layout.setContentsMargins(0, 0, 0, 0)
+        holder_layout.addWidget(self.timeline)
+        holder_layout.addStretch(1)
+        scroll.setWidget(holder)
+        card_layout.addWidget(scroll, 1)
+        layout.addWidget(card, 1)
 
-        # Recent attendance table
-        recent_title = QLabel("Chấm công gần đây hôm nay")
-        recent_title.setStyleSheet("font-size: 14px; font-weight: 600;")
-        layout.addWidget(recent_title)
+        self._timer = QTimer(self)
+        self._timer.setInterval(self.REFRESH_MS)
+        self._timer.timeout.connect(self.refresh_data)
+        self._show_date(self.controller.today_vn())
+        self.show_starting()
 
-        self.recent_table = DataTable(
-            ["Ngày", "Mã NV", "Họ và tên", "Check-in (GMT+7)", "Check-out (GMT+7)", "Thời gian làm"]
-        )
-        layout.addWidget(self.recent_table, 1)
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._timer.stop()
+        super().hideEvent(event)
+
+    # ---- Trạng thái ứng dụng ----
+
+    def show_starting(self) -> None:
+        self.notice.hide()
+        self.lbl_summary.setText("Ứng dụng đang khởi động, mất khoảng vài giây.")
+
+    def show_problem(self, message: str) -> None:
+        self.lbl_notice.setText(message)
+        self.notice.show()
+
+    def _show_date(self, day: str) -> None:
+        date = datetime.strptime(day, "%Y-%m-%d")
+        self.lbl_date.setText(f"{_WEEKDAYS[date.weekday()]}, {date.day} tháng {date.month}")
+
+    # ---- Dữ liệu ----
 
     def refresh_data(self, target_date: Optional[str] = None) -> None:
-        """Tải lại thống kê tổng quan, trạng thái sức khỏe và chấm công gần đây."""
         if not self.controller.is_initialized:
-            self.card_system.set_value("Chưa bật", "Backend chưa khởi tạo")
-            self.lbl_health_msg.setText("Hệ thống backend chưa được khởi tạo (ResourceContainer chưa sẵn sàng).")
-            self.badge_qdrant.set_status("Qdrant: Chờ", "neutral")
-            self.badge_sqlite.set_status("SQLite: Chờ", "neutral")
-            self.badge_models.set_status("Model: Chờ", "neutral")
+            self.show_starting()
             return
+        today = self.controller.today_vn()
+        day = target_date or today
+        self._show_date(day)
+        problems = []
 
-        day = target_date or self.controller.today_vn()
-        summary_res = self.controller.get_dashboard_summary(target_date=day)
-        if summary_res.ok and summary_res.data:
-            s = summary_res.data
-            total_emp = s.get("total_employees")
-            emp_text = str(total_emp) if total_emp is not None else "N/A"
-            self.card_total_emp.set_value(emp_text, "Nhân viên trong Qdrant")
-            self.card_checked_in.set_value(
-                str(s.get("employees_present", s.get("checked_in", 0))),
-                f"{s.get('checked_in', 0)} phiên · Ngày {s.get('date', day)}",
-            )
-            self.card_open_sessions.set_value(str(s.get("not_checked_out", 0)), f"Đã ra: {s.get('checked_out', 0)}")
+        emp_res = self.controller.list_employees()
+        employees = {e.employee_id: e.full_name for e in (emp_res.data or [])} if emp_res.ok else {}
+        rec_res = self.controller.query_attendance(start_date=day, end_date=day, page=1, page_size=500)
+        records = rec_res.data.get("records", []) if rec_res.ok and rec_res.data else []
+        if not rec_res.ok:
+            problems.append(rec_res.message or "Không đọc được chấm công hôm nay.")
+
+        health = self.controller.health_check()
+        if health.data is not None:
+            if not health.data.qdrant_ok:
+                problems.append("Mất kết nối dữ liệu khuôn mặt (Qdrant). Chưa thể nhận diện.")
+            if not health.data.sqlite_ok:
+                problems.append("Không mở được dữ liệu chấm công (SQLite).")
+            if not health.data.models_ok:
+                problems.append("Chưa nạp được mô hình nhận diện.")
+        elif not health.ok:
+            problems.append(health.message)
+        if not emp_res.ok and not problems:
+            problems.append(emp_res.message or "Không đọc được danh sách nhân viên.")
+
+        rows = build_day_rows(records, employees)
+        now = datetime.now()
+        self.timeline.set_rows(rows, now.hour * 60 + now.minute if day == today else None)
+        self.timeline.setVisible(bool(rows))
+        self.lbl_empty.setVisible(not rows and emp_res.ok)
+
+        working = sum(r.is_working for r in rows)
+        gone = sum(bool(r.spans) and not r.is_working for r in rows)
+        absent = sum(not r.spans for r in rows)
+        self.lbl_working.setText(str(working))
+        self.lbl_summary.setText(
+            f"{gone} người đã về, {absent} người chưa vào." if emp_res.ok
+            else f"{gone} người đã về. Chưa đọc được danh sách nhân viên."
+        )
+        if problems:
+            self.show_problem(" ".join(problems))
         else:
-            self.card_checked_in.set_value("—", "Lỗi truy vấn")
-            self.lbl_health_msg.setText(summary_res.message or "Không thể tải thống kê chấm công.")
-
-        health_res = self.controller.health_check()
-        h = health_res.data
-        if h is not None:
-            self.badge_qdrant.set_status("Qdrant: OK" if h.qdrant_ok else "Qdrant: Lỗi", "success" if h.qdrant_ok else "danger")
-            self.badge_sqlite.set_status("SQLite: OK" if h.sqlite_ok else "SQLite: Lỗi", "success" if h.sqlite_ok else "danger")
-            self.badge_models.set_status("Model: OK" if h.models_ok else "Model: Lỗi", "success" if h.models_ok else "warning")
-            if health_res.ok:
-                self.card_system.set_value("Sẵn sàng", f"RAM: {h.ram_mb:.0f} MB")
-                self.lbl_health_msg.setText(f"Tất cả thành phần hoạt động bình thường · RAM tiến trình: {h.ram_mb:.1f} MB")
-            else:
-                self.card_system.set_value("Cảnh báo", "Kiểm tra thành phần")
-                self.lbl_health_msg.setText(health_res.message)
-
-        rec_res = self.controller.query_attendance(start_date=day, end_date=day, page=1, page_size=15)
-        if rec_res.ok and rec_res.data:
-            rows = []
-            for r in rec_res.data.get("records", []):
-                co = r.get("check_out_vn") or "Chưa ra"
-                dur = r.get("work_duration") if r.get("check_out_vn") else "--"
-                rows.append((
-                    r.get("date") or "",
-                    r.get("employee_id") or "",
-                    r.get("full_name") or "",
-                    r.get("check_in_vn") or "--",
-                    co,
-                    dur,
-                ))
-            self.recent_table.set_rows(rows)
-        else:
-            self.recent_table.set_rows([])
+            self.notice.hide()

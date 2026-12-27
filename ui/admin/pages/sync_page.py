@@ -35,12 +35,12 @@ class SyncPage(QWidget):
         self._loading = False
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setContentsMargins(36, 30, 36, 28)
         layout.setSpacing(16)
 
         header = QHBoxLayout()
         titles = QVBoxLayout()
-        title = QLabel("Đồng bộ với máy chủ trung tâm")
+        title = QLabel("Đồng bộ")
         title.setObjectName("HeadingLabel")
         self.lbl_message = QLabel("")
         self.lbl_message.setObjectName("MutedLabel")
@@ -56,10 +56,10 @@ class SyncPage(QWidget):
 
         cards = QHBoxLayout()
         cards.setSpacing(12)
-        self.card_state = StatCard("Kết nối", "—", " ")
-        self.card_attendance = StatCard("Chấm công chờ gửi", "—", " ")
-        self.card_registrations = StatCard("Đăng ký chờ duyệt", "—", " ")
-        self.card_clock = StatCard("Lệch giờ máy chủ", "—", " ")
+        self.card_state = StatCard("Kết nối", "–", " ")
+        self.card_attendance = StatCard("Chấm công chờ gửi", "–", " ")
+        self.card_registrations = StatCard("Đăng ký chờ duyệt", "–", " ")
+        self.card_clock = StatCard("Lệch giờ máy chủ", "–", " ")
         for card in (self.card_state, self.card_attendance, self.card_registrations, self.card_clock):
             cards.addWidget(card)
         layout.addLayout(cards)
@@ -68,8 +68,8 @@ class SyncPage(QWidget):
         self.tbl_devices = DataTable(
             ["Thiết bị", "Tên", "Lần cuối kết nối", "Còn chậm", "Chờ gửi", "Lệch giờ", "Tình trạng"]
         )
-        self.tbl_employees = DataTable(["Mã NV", "Họ và tên", "Trạng thái", "Đăng ký tại", "Đã có trên"])
-        self.tbl_rejected = DataTable(["Mã NV", "Họ và tên", "Lý do máy chủ từ chối"])
+        self.tbl_employees = DataTable(["Mã nhân viên", "Họ và tên", "Trạng thái", "Đăng ký tại", "Đã có trên"])
+        self.tbl_rejected = DataTable(["Mã nhân viên", "Họ và tên", "Lý do máy chủ từ chối"])
         self.tabs.addTab(self.tbl_devices, "Thiết bị")
         self.tabs.addTab(self.tbl_employees, "Nhân viên")
         self.tabs.addTab(self.tbl_rejected, "Bị từ chối ở máy này")
@@ -115,7 +115,7 @@ class SyncPage(QWidget):
         )
         offset = snap["clock_offset"]
         self.card_clock.set_value(
-            "—" if offset is None else f"{round(offset):+d} s",
+            "–" if offset is None else f"{round(offset):+d} s",
             "Hãy chỉnh lại giờ Windows" if offset is not None and abs(offset) > 60 else "Bình thường",
         )
         self.lbl_message.setText(snap["message"])
@@ -141,7 +141,7 @@ class SyncPage(QWidget):
     def _show_overview(self, res) -> None:
         self._loading = False
         if not res.ok:
-            self.tbl_devices.set_rows([("—", res.message, "", "", "", "", "")])
+            self.tbl_devices.set_rows([("–", res.message, "", "", "", "", "")])
             self.tbl_employees.set_rows([])
             return
         data = res.data
@@ -157,7 +157,7 @@ class SyncPage(QWidget):
                 state = "Đã đồng bộ" if d["behind"] == 0 and pending == 0 and d["acked_at"] else "Chưa đồng bộ xong"
             rows.append((
                 d["device_id"], d["name"], _local_time(d["last_seen_at"]), d["behind"], pending,
-                "—" if offset is None else f"{round(offset):+d} s", state,
+                "–" if offset is None else f"{round(offset):+d} s", state,
             ))
         self.tbl_devices.set_rows(rows)
         self.tbl_employees.set_rows([

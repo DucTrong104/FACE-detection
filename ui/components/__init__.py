@@ -5,11 +5,9 @@ from ui.components.dialogs import show_confirm, show_error, show_info, show_warn
 from ui.components.sidebar import Sidebar
 from ui.components.stat_card import StatCard
 from ui.components.status_badge import StatusBadge
-from ui.components.topbar import Topbar
 
 __all__ = [
     "Sidebar",
-    "Topbar",
     "StatCard",
     "DataTable",
     "StatusBadge",
