@@ -41,9 +41,11 @@ _DIM_LIGHTING_STATES = frozenset({
 })
 from ui.components.status_badge import StatusBadge
 from ui.kiosk.camera_view import CameraViewportWidget
+from ui.kiosk.lighting_notice import LightingNotice
 from ui.kiosk.presentation import (
     describe_state,
     format_action_label,
+    format_lighting,
     format_lighting_status,
     format_worker_error,
 )
@@ -130,6 +132,11 @@ class KioskWindow(QWidget):
         self.warning_banner.setVisible(False)
         layout.addSpacing(8)
         layout.addWidget(self.warning_banner)
+
+        # --- Nhắc về ánh sáng (giữ chỗ sẵn để vòng quét không nhảy khi dòng này hiện hoặc ẩn) ---
+        self.lighting_label = LightingNotice()
+        layout.addSpacing(8)
+        layout.addWidget(self.lighting_label, 0, Qt.AlignmentFlag.AlignHCenter)
 
         # --- Vòng quét ---
         self.camera_view = CameraViewportWidget()
@@ -405,7 +412,10 @@ class KioskWindow(QWidget):
         self.camera_view.set_scan(scene.arcs, scene.tone, scene.hint, scene.success)
 
         self._update_auto_fill_light(state.lighting_status)
-        if state.lighting_status != KioskLightingStatus.NORMAL:
+        # Mỗi lúc chỉ hiện một lời nhắc: câu hướng dẫn cụ thể trước, nhãn trạng thái chung sau
+        notice = format_lighting(state.lighting) if running else ""
+        self.lighting_label.show_message(notice)
+        if state.lighting_status != KioskLightingStatus.NORMAL and not notice:
             light_text, light_level = format_lighting_status(state.lighting_status)
             self.lighting_badge.set_status(light_text, level=light_level)
             self.lighting_badge.setVisible(True)

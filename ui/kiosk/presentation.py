@@ -37,6 +37,18 @@ class KioskScene:
     success: bool = False
 
 
+_LIGHTING_TEXT = {
+    "dark": "Môi trường quá tối. Hãy bật thêm đèn hoặc quay mặt về phía có ánh sáng.",
+    "bright": "Ánh sáng quá gắt. Hãy tránh đèn hoặc nắng chiếu thẳng vào mặt.",
+    "backlit": "Đang bị ngược sáng nên khuôn mặt bị tối. Đừng đứng quay lưng vào cửa sổ hoặc đèn.",
+}
+
+
+def format_lighting(issue: str) -> str:
+    """Câu nhắc về ánh sáng, hoặc chuỗi rỗng nếu ánh sáng ổn."""
+    return _LIGHTING_TEXT.get(issue, "")
+
+
 def format_camera_status(camera_state: CameraState) -> Tuple[str, str]:
     """Return (label, badge_level) for the current camera lifecycle state."""
     mapping = {
@@ -215,7 +227,7 @@ def describe_state(state: KioskUIState) -> KioskScene:
     if KioskFaceStatus.AMBIGUOUS in statuses:
         return KioskScene("Chưa rõ là ai", "Khuôn mặt này khớp nhiều mã nhân viên. Hãy báo quản trị viên.", tone="warn")
     if KioskFaceStatus.UNKNOWN in statuses:
-        return KioskScene("Chưa nhận ra bạn", "Nhìn thẳng vào camera, hoặc nhờ quản trị viên đăng ký khuôn mặt.")
+        return KioskScene("Chưa nhận ra bạn", "Hãy nhìn thẳng và tháo kính râm, khẩu trang. Nếu chưa đăng ký, hãy báo quản trị viên.")
     if state.lighting_status == KioskLightingStatus.LOW_LIGHT:
         return KioskScene("Đưa khuôn mặt vào vòng tròn", "Ánh sáng yếu — hãy quay mặt về phía màn hình.", tone="warn")
     if state.lighting_status == KioskLightingStatus.BLURRY:

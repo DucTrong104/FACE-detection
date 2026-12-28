@@ -203,6 +203,9 @@ class Config:
     # Các ảnh đăng ký chung một mã phải giống nhau ít nhất mức này, nếu không là ảnh của nhiều người.
     ENROLL_MIN_SAMPLE_CONSISTENCY: float = float(os.getenv("ENROLL_MIN_SAMPLE_CONSISTENCY", 0.3))
 
+    # Tạo thêm mẫu đeo khẩu trang từ ảnh nhìn thẳng khi đăng ký
+    ENROLL_MASK_SAMPLES: bool = os.getenv("ENROLL_MASK_SAMPLES", "true").strip().lower() in ("1", "true", "yes", "on")
+
     # --- Chấm công ---
     # Phiên mở lâu hơn mức này được coi là quên check-out (không phải ca qua đêm).
     MAX_SHIFT_HOURS: float  = float(os.getenv("MAX_SHIFT_HOURS", 12))

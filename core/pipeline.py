@@ -26,9 +26,10 @@ from loguru import logger
 
 from core.config import config
 from core.antispoof import AntiSpoofDetector
-from core.face_detector import FaceDetector, DetectedFace, FaceDetectionError
-from core.face_quality import count_identity_groups, face_sharpness
+from core.face_detector import FaceDetector, DetectedFace, FaceDetectionError, pick_main_face
+from core.face_quality import count_identity_groups, face_sharpness, lighting_issue
 from core.face_recognizer import FaceRecognizer, FaceEmbedding
+from core.liveness import LivenessChallenge
 from core.low_light import (
     FrameLightingMetrics,
     LightingCondition,
@@ -36,6 +37,7 @@ from core.low_light import (
     enhance_low_light_frame,
     estimate_ambient_luma,
 )
+from core.mask_augment import add_synthetic_mask
 from core.vector_store import (
     VectorStore,
     SearchResult,
@@ -214,6 +216,7 @@ class FrameResult:
     roi_luma: Optional[float] = field(default=None)
     blur_score: Optional[float] = field(default=None)
     low_light_enhanced: bool = field(default=False)
+    lighting: str = ""                  # "dark", "bright", "backlit" hoặc "" nếu ánh sáng ổn
 
     @property
     def recognized_count(self) -> int:
@@ -402,7 +405,32 @@ class FaceRecognitionPipeline:
             roi_luma=primary_metrics.roi_luma,
             blur_score=primary_metrics.roi_sharpness,
             low_light_enhanced=was_enhanced,
+            lighting=self._lighting(frame, faces),
         )
+
+    def _lighting(self, frame: np.ndarray, faces: List[DetectedFace]) -> str:
+        """Chỉ để nhắc người dùng, nên lỗi ở đây không được làm hỏng việc nhận diện."""
+        try:
+            aligned = self.recognizer.align_face(frame, faces[0].landmarks) if faces else None
+            return lighting_issue(frame, aligned)
+        except Exception as exc:
+            logger.debug(f"Không đo được ánh sáng: {exc}")
+            return ""
+
+    # Mặt lệch quá mức này thì không vẽ khẩu trang; mỗi lần đăng ký thêm tối đa hai mẫu
+    MASK_MAX_YAW = 0.12
+    MASK_MAX_SAMPLES = 2
+
+    def _masked_embedding(self, image: np.ndarray, face: DetectedFace) -> Optional[np.ndarray]:
+        """Mẫu đeo khẩu trang của ảnh nhìn thẳng, hoặc None nếu ảnh không phù hợp."""
+        yaw = LivenessChallenge._compute_yaw_ratio(face.landmarks)
+        if yaw is None or abs(yaw) > self.MASK_MAX_YAW:
+            return None
+        masked = add_synthetic_mask(image, face.landmarks)
+        if masked is None:
+            return None
+        result = self.recognizer.extract_embedding(masked, face)
+        return None if result is None else result.embedding
 
     def _process_single_face(
         self,
@@ -645,6 +673,7 @@ class FaceRecognitionPipeline:
                 f"Hãy dùng mã khác, hoặc xóa/thêm mẫu qua scripts/register_employee.py."
             )
 
+        masked_embeddings: List[np.ndarray] = []
         if embeddings is not None:
             valid_embeddings = [e for e in embeddings if e is not None]
             failed_images = 0
@@ -655,6 +684,7 @@ class FaceRecognitionPipeline:
             valid_embeddings = []
             failed_images = 0
             blurry_images = 0
+            crowded_images = 0
 
             for i, img in enumerate(images):
                 try:
@@ -665,13 +695,15 @@ class FaceRecognitionPipeline:
                     logger.warning(f"Ảnh {i+1}: Không phát hiện khuôn mặt")
                     failed_images += 1
                     continue
-                if len(faces) > 1:
+                # Người nhỏ ở xa phía sau được bỏ qua; hai người ngang hàng thì từ chối
+                face = pick_main_face(faces)
+                if face is None:
                     logger.warning(
                         f"Ảnh {i+1}: Phát hiện {len(faces)} khuôn mặt — bỏ qua để tránh đăng ký nhầm người"
                     )
                     failed_images += 1
+                    crowded_images += 1
                     continue
-                face = faces[0]
 
                 if face.score < self.MIN_FACE_SCORE:
                     logger.warning(
@@ -697,6 +729,10 @@ class FaceRecognitionPipeline:
                     continue
 
                 valid_embeddings.append(fe.embedding)
+                if config.ENROLL_MASK_SAMPLES and len(masked_embeddings) < self.MASK_MAX_SAMPLES:
+                    masked = self._masked_embedding(img, face)
+                    if masked is not None:
+                        masked_embeddings.append(masked)
                 logger.debug(f"Ảnh {i+1}: Trích xuất embedding thành công")
 
             if count_identity_groups(valid_embeddings, config.ENROLL_MIN_SAMPLE_CONSISTENCY) > 1:
@@ -708,13 +744,17 @@ class FaceRecognitionPipeline:
         if len(valid_embeddings) < min_samples:
             total_in = len(embeddings) if embeddings is not None else len(images)
             msg = (
-                f"Chỉ trích xuất được {len(valid_embeddings)}/{total_in} embedding "
+                f"Chỉ dùng được {len(valid_embeddings)}/{total_in} ảnh khuôn mặt "
                 f"(cần đủ {min_samples}"
                 + (f", {blurry_images} ảnh quá mờ" if embeddings is None and blurry_images else "")
+                + (f", {crowded_images} ảnh có nhiều người" if embeddings is None and crowded_images else "")
                 + "). "
                 f"Hủy đăng ký, vui lòng thực hiện lại từ đầu."
             )
             return False, msg
+
+        # Mẫu khẩu trang chỉ thêm vào sau khi các ảnh thật đã đạt mọi điều kiện
+        valid_embeddings = valid_embeddings + masked_embeddings
 
         # Kiểm tra trùng ID, nhất quán metadata, stage thế hệ mới, kích hoạt nguyên tử và GC thế hệ cũ
         rollback_incomplete = False
@@ -1033,6 +1073,7 @@ class FaceRecognitionPipeline:
         msg = (
             f"Đăng ký thành công nhân viên {full_name} ({employee_id}): "
             f"{len(point_ids)} mẫu được lưu"
+            + (f" (có {len(masked_embeddings)} mẫu đeo khẩu trang)" if masked_embeddings else "")
             + (f", {failed_images} ảnh bị bỏ qua" if failed_images else "")
         )
         logger.success(msg)

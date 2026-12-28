@@ -115,4 +115,7 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 #Kiosk QPushButton[variant="primary"]:hover { background-color: #FFFFFF; }
 #Kiosk QPushButton[variant="primary"]:disabled { background-color: #262D2A; border-color: #262D2A; color: #6E7974; }
 #Kiosk QFrame#WarningBanner { background-color: #35201C; border-radius: 10px; }
+#Kiosk QLabel#LightingNotice {
+    background-color: #3A2E12; color: #F5D48A; border-radius: 10px; padding: 8px 16px; font-size: 15px;
+}
 #Kiosk QFrame#WarningBanner QLabel { color: #F6C4BC; }

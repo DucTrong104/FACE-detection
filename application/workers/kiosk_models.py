@@ -326,6 +326,7 @@ class RecognitionPacket:
     error_code: WorkerErrorCode = WorkerErrorCode.NONE
     error_detail: str = ""
     raw_selected_face: Any = field(default=None, repr=False)
+    lighting: str = ""
 
 
 @dataclass(frozen=True)
@@ -386,4 +387,5 @@ class KioskUIState:
     is_submitting: bool = False
     auto_attendance: bool = False
     already_recorded: bool = False
+    lighting: str = ""
     state_version: int = 0

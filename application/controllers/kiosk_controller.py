@@ -156,6 +156,7 @@ class KioskController:
         self._camera_state: CameraState = CameraState.STOPPED
         self._latest_faces: List[KioskFaceItem] = []
         self._latest_priority_zone: Optional[PriorityZoneState] = None
+        self._latest_lighting: str = ""
         self._latest_liveness: LivenessSnapshot = LivenessSnapshot(
             phase=LivenessPhase.INACTIVE,
             timeout_sec=self._liveness_timeout_sec,
@@ -377,6 +378,7 @@ class KioskController:
             is_submitting=self._is_submitting,
             auto_attendance=self._auto_attendance,
             already_recorded=selected_id is not None and selected_id == self._recorded_id,
+            lighting=self._latest_lighting,
             state_version=self._state_version,
         )
 
@@ -543,6 +545,7 @@ class KioskController:
                 self._last_result_timestamp = packet.timestamp
                 self._latest_faces = list(packet.faces)
                 self._latest_priority_zone = packet.priority_zone
+                self._latest_lighting = packet.lighting
                 if packet.frame_time_ms > 0.0:
                     self._fps = min(120.0, 1000.0 / packet.frame_time_ms)
 
@@ -1040,6 +1043,7 @@ class KioskController:
             self.session.state = SessionState.IDLE
             self._latest_faces = []
             self._latest_priority_zone = None
+            self._latest_lighting = ""
             self._latest_liveness = LivenessSnapshot(
                 phase=LivenessPhase.INACTIVE,
                 timeout_sec=self._liveness_timeout_sec,

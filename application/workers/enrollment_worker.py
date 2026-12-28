@@ -2,7 +2,7 @@
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, Callable, List, Optional, Sequence
 
@@ -12,7 +12,8 @@ from loguru import logger
 from application.resources.resource_container import ResourceContainer
 from application.workers.camera_worker import CameraWorker
 from core.config import config
-from core.face_quality import face_sharpness
+from core.face_detector import pick_main_face
+from core.face_quality import LightingMonitor, face_sharpness, lighting_issue
 from core.liveness import LivenessChallenge
 
 
@@ -38,6 +39,7 @@ class EnrollProgress:
     message: str
     done: bool = False
     mirror_suspected: bool = False
+    lighting: str = ""
 
 
 class EnrollmentGuide:
@@ -87,7 +89,7 @@ class EnrollmentGuide:
         if self._stable < self.STABLE_FRAMES or now - self._last_capture < self.MIN_GAP_SEC:
             return self._progress("Giữ yên..."), False
 
-        yaw = LivenessChallenge._compute_yaw_ratio(faces[0].landmarks)
+        yaw = LivenessChallenge._compute_yaw_ratio(pick_main_face(faces).landmarks)
         if pose != EnrollPose.CENTER and self._first_turn is None:
             self._first_turn = (pose, 1 if yaw > 0 else -1)
         self.captured += 1
@@ -99,8 +101,8 @@ class EnrollmentGuide:
     def _check(self, faces, pose, sharpness) -> Optional[str]:
         if not faces:
             return "Chưa thấy khuôn mặt. Hãy đứng trước camera"
-        face = faces[0]
-        if len(faces) > 1 and faces[1].area > 0.3 * face.area:
+        face = pick_main_face(faces)
+        if face is None:
             return "Chỉ để một người trước camera"
         if face.bbox[2] - face.bbox[0] < self.MIN_FACE_WIDTH:
             return "Hãy tiến lại gần camera hơn"
@@ -139,6 +141,7 @@ class EnrollmentWorker:
         self._on_error = on_error
         self._guide = guide or EnrollmentGuide()
         self.images: List[np.ndarray] = []
+        self._lighting = LightingMonitor()
         self._lock = threading.Lock()
         self._pending: Any = None
         self._new_frame = threading.Event()
@@ -190,6 +193,8 @@ class EnrollmentWorker:
                     lambda face: face_sharpness(pipeline.recognizer.align_face(frame, face.landmarks)),
                     time.monotonic(),
                 )
+                aligned = pipeline.recognizer.align_face(frame, faces[0].landmarks) if faces else None
+                progress = replace(progress, lighting=self._lighting.update(lighting_issue(frame, aligned)))
             except Exception as exc:
                 logger.exception(f"Lỗi khi chụp ảnh đăng ký: {exc}")
                 self._on_error(str(exc))

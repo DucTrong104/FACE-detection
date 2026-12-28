@@ -29,6 +29,7 @@ from application.workers.kiosk_models import (
     normalize_bbox,
 )
 from application.workers.kiosk_signals import KioskSignals
+from core.face_quality import LightingMonitor
 from core.liveness import ChallengeType, LivenessChallenge
 from core.low_light import LightingCondition
 from core.pipeline import FrameResult, RecognitionResult, RecognitionStatus
@@ -328,6 +329,7 @@ class RecognitionWorker:
             mirrored_input=False,
         )
 
+        self._lighting = LightingMonitor()
         self._frame_lock = threading.Lock()
         self._state_lock = threading.RLock()
         self._new_frame_event = threading.Event()
@@ -356,6 +358,7 @@ class RecognitionWorker:
         """Reset Priority Zone selector and Liveness challenge state safely."""
         with self._state_lock:
             self._selector.reset()
+            self._lighting.reset()
             self._liveness.reset()
             self._last_liveness_snapshot = LivenessSnapshot(
                 phase=LivenessPhase.INACTIVE,
@@ -457,6 +460,8 @@ class RecognitionWorker:
                 roi_luma=eff_roi_luma,
             )
 
+            lighting = self._lighting.update(getattr(frame_result, "lighting", ""))
+
         zone = pz_state.zone
         face_items: List[KioskFaceItem] = []
         for r in raw_results:
@@ -498,6 +503,7 @@ class RecognitionWorker:
             error_code=error_code,
             error_detail=error_detail,
             raw_selected_face=selected_face,
+            lighting=lighting,
         )
 
     def _evaluate_liveness_locked(
