@@ -203,6 +203,9 @@ class Config:
     # Các ảnh đăng ký chung một mã phải giống nhau ít nhất mức này, nếu không là ảnh của nhiều người.
     ENROLL_MIN_SAMPLE_CONSISTENCY: float = float(os.getenv("ENROLL_MIN_SAMPLE_CONSISTENCY", 0.3))
 
+    # Tạo thêm mẫu đeo khẩu trang từ ảnh nhìn thẳng khi đăng ký
+    ENROLL_MASK_SAMPLES: bool = os.getenv("ENROLL_MASK_SAMPLES", "true").strip().lower() in ("1", "true", "yes", "on")
+
     # --- Chấm công ---
     # Phiên mở lâu hơn mức này được coi là quên check-out (không phải ca qua đêm).
     MAX_SHIFT_HOURS: float  = float(os.getenv("MAX_SHIFT_HOURS", 12))
@@ -220,6 +223,18 @@ class Config:
         "1", "true", "yes", "on"
     )
     ANTISPOOF_THRESHOLD: float = float(os.getenv("ANTISPOOF_THRESHOLD", 0.5))
+
+    # --- Tối ưu phòng tối / ánh sáng yếu ---
+    LOW_LIGHT_ENHANCE_ENABLED: bool = os.getenv("LOW_LIGHT_ENHANCE_ENABLED", "true").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
+    LOW_LIGHT_LUMA_THRESHOLD: float = float(os.getenv("LOW_LIGHT_LUMA_THRESHOLD", 68.0))
+    TOO_DARK_LUMA_THRESHOLD: float = float(os.getenv("TOO_DARK_LUMA_THRESHOLD", 18.0))
+    LOW_LIGHT_TARGET_LUMA: float = float(os.getenv("LOW_LIGHT_TARGET_LUMA", 105.0))
+    LOW_LIGHT_CLAHE_CLIP: float = float(os.getenv("LOW_LIGHT_CLAHE_CLIP", 1.8))
+    KIOSK_FILL_LIGHT_AUTO: bool = os.getenv("KIOSK_FILL_LIGHT_AUTO", "true").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
 
     # --- Đồng bộ với máy chủ trung tâm (docs/central_sync.md) ---
     SYNC_ENABLED: bool      = os.getenv("SYNC_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")

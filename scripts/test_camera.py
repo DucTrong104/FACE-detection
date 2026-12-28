@@ -481,6 +481,8 @@ def process_recognition_step(
         frame_h,
         now=now,
         real_score=getattr(selected_face, "real_score", None),
+        lighting_condition=getattr(selected_face, "lighting_condition", None),
+        roi_luma=getattr(selected_face, "roi_luma", None),
     )
     liv_ms = (time.perf_counter() - t_liv) * 1000
     liveness_passed = prev_liveness_passed
@@ -598,7 +600,7 @@ def run_camera(pipeline: FaceRecognitionPipeline, attendance_mode: str = "auto")
     selector = PriorityZoneSelector(grace_frames=5)
     session = IntentAttendanceSession(require_liveness=True)
     liveness = LivenessChallenge(
-        timeout_sec=8.0,
+        timeout_sec=config.LIVENESS_TIMEOUT_SEC,
         mirrored_input=False,
         required_steps=config.LIVENESS_STEPS,
         real_score_threshold=config.ANTISPOOF_THRESHOLD,

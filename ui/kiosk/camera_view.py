@@ -48,11 +48,19 @@ class CameraViewportWidget(QWidget):
         self._hint: Optional[float] = None
         self._check = 0.0
         self._check_target = 0.0
+        self._fill_light_active: bool = False
         self._last_tick = time.monotonic()
 
         self._timer = QTimer(self)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._animate)
+
+    def set_fill_light_active(self, active: bool) -> None:
+        """Toggle a pure-Qt bright surround halo around the circular scanner in low-light rooms."""
+        flag = bool(active)
+        if self._fill_light_active != flag:
+            self._fill_light_active = flag
+            self.update()
 
     # ---- Dữ liệu vào ----
 
@@ -142,6 +150,11 @@ class CameraViewportWidget(QWidget):
         outer = min(self.width(), self.height()) / 2.0 - self.MARGIN
         center = QPointF(self.width() / 2.0, self.height() / 2.0)
         disc = outer - self.TICK_LIT - self.GAP
+        if self._fill_light_active and outer > 24.0:
+            # Soft warm-white ring-light halo around the circular face scanner
+            painter.setPen(QPen(QColor("#FEF08A"), 10.0))
+            painter.setBrush(QColor("#FFFBEB"))
+            painter.drawEllipse(center, outer + 2.0, outer + 2.0)
         if disc > 20.0:
             self._paint_disc(painter, center, disc)
             self._paint_ticks(painter, center, disc + self.GAP)

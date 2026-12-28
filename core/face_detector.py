@@ -56,6 +56,23 @@ class DetectedFace:
         return cx, cy
 
 
+# Khuôn mặt thứ hai nhỏ hơn tỷ lệ này (theo diện tích) được coi là người đứng xa phía sau
+BACKGROUND_FACE_RATIO = 0.3
+
+
+def pick_main_face(faces: List[DetectedFace]) -> Optional[DetectedFace]:
+    """
+    Khuôn mặt chính của ảnh đăng ký, hoặc None nếu không có ai hoặc có người khác đứng gần như ngang hàng.
+    Bước chụp và bước đăng ký dùng chung hàm này để ảnh đã chụp được thì không bị từ chối về sau.
+    """
+    if not faces:
+        return None
+    ranked = sorted(faces, key=lambda f: f.area, reverse=True)
+    if len(ranked) > 1 and ranked[1].area > BACKGROUND_FACE_RATIO * ranked[0].area:
+        return None
+    return ranked[0]
+
+
 class FaceDetector:
     """
     Wrapper cho SCRFD detector trong InsightFace.

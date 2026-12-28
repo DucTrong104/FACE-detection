@@ -219,6 +219,31 @@ class TestRegistrationValidation(unittest.TestCase):
         self.assertFalse(ok)
         p.recognizer.extract_embedding.assert_not_called()
 
+    def test_small_background_face_is_ignored(self):
+        """Người đứng xa phía sau không làm hỏng ảnh mà bước chụp đã chấp nhận."""
+        from core.face_detector import DetectedFace
+
+        p = self._pipeline()
+        main = _face()
+        behind = DetectedFace(bbox=np.array([300, 10, 350, 60]), landmarks=np.zeros((5, 2)), score=0.9)
+        p.detector.detect.return_value = [main, behind]
+        ok, msg = p.register_employee("EMP1", "A", self._imgs())
+        self.assertTrue(ok, msg)
+        self.assertIs(p.recognizer.extract_embedding.call_args.args[1], main)
+
+    def test_crowded_photo_is_explained(self):
+        p = self._pipeline()
+        p.detector.detect.return_value = [_face(), _face()]
+        ok, msg = p.register_employee("EMP1", "A", self._imgs(4))
+        self.assertFalse(ok)
+        self.assertIn("4 ảnh có nhiều người", msg)
+
+    def test_capture_and_registration_use_the_same_rule(self):
+        import application.workers.enrollment_worker as worker
+        import core.pipeline as pipeline
+
+        self.assertIs(worker.pick_main_face, pipeline.pick_main_face)
+
     def test_single_face_accepted(self):
         p = self._pipeline()
         p.detector.detect.return_value = [_face()]

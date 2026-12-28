@@ -8,6 +8,8 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLa
 
 from application.controllers.admin_controller import AdminController
 from ui.components.dialogs import show_confirm
+from ui.kiosk.lighting_notice import LightingNotice
+from ui.kiosk.presentation import format_lighting
 from ui.kiosk.camera_view import BOTTOM, LEFT, RIGHT, TOP, CameraViewportWidget
 
 # Mỗi ảnh chụp được làm sáng một phần tư vòng, theo đúng thứ tự thẳng, thẳng, trái, phải
@@ -33,6 +35,12 @@ class CaptureDialog(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(40, 28, 40, 24)
         root.setSpacing(12)
+
+        self.lbl_lighting = LightingNotice()
+        self.lbl_lighting.setWordWrap(True)
+        self.lbl_lighting.setMinimumHeight(56)
+        self.lbl_lighting.setFixedWidth(480)
+        root.addWidget(self.lbl_lighting, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self.scan = CameraViewportWidget()
         self.scan.setFixedSize(480, 480)
@@ -90,6 +98,7 @@ class CaptureDialog(QDialog):
             success=progress.done,
         )
         self.lbl_hint.setText(progress.message)
+        self.lbl_lighting.show_message(format_lighting(progress.lighting))
         if not progress.done:
             return
         self._stop_worker()
