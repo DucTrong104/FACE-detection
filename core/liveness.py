@@ -239,6 +239,7 @@ class LivenessChallenge:
         identity_confirmed: bool = True,
         lighting_condition: Optional[object] = None,
         roi_luma: Optional[float] = None,
+        spoof_reason: Optional[str] = None,
     ) -> Optional[LivenessState]:
         """
         Cập nhật trạng thái thử thách dựa trên landmarks (5x2) và bbox [x1,y1,x2,y2].
@@ -276,6 +277,16 @@ class LivenessChallenge:
             )
             self.reset()
             return state
+
+        if spoof_reason:
+            self.passed = False
+            self._real_scores.append(0.0)
+            self._has_passive_scores = True
+            return self._state(
+                f"Phát hiện thiết bị ({spoof_reason}). Vui lòng bỏ ra khỏi camera.",
+                spoof_suspected=True,
+                remaining_sec=self.timeout_sec,
+            )
 
         # Bóng tối hoàn toàn: KHÔNG cho vượt qua liveness và không phạt quay sai hướng
         if is_too_dark:
