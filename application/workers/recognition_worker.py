@@ -458,6 +458,12 @@ class RecognitionWorker:
                 tracked_face=self._selector.tracked_face,
                 lighting_status=eff_lighting,
                 roi_luma=eff_roi_luma,
+                same_person_faces=sum(
+                    r.status == RecognitionStatus.RECOGNIZED
+                    and selected_face is not None
+                    and r.employee_id == selected_face.employee_id
+                    for r in raw_results
+                ),
             )
 
             lighting = self._lighting.update(getattr(frame_result, "lighting", ""))
@@ -515,6 +521,7 @@ class RecognitionWorker:
         tracked_face: Optional[RecognitionResult] = None,
         lighting_status: KioskLightingStatus = KioskLightingStatus.NORMAL,
         roi_luma: Optional[float] = None,
+        same_person_faces: int = 1,
     ) -> LivenessSnapshot:
         if not self._enable_liveness:
             return LivenessSnapshot(
@@ -551,17 +558,22 @@ class RecognitionWorker:
         if self._liveness.employee_id != employee_id:
             self._liveness.reset()
 
-        liv_state = self._liveness.update(
-            employee_id=employee_id,
-            landmarks=face.detected_face.landmarks,
-            bbox=face.detected_face.bbox,
-            frame_h=frame_h,
-            now=now,
-            real_score=face.real_score,
-            identity_confirmed=selected_face is not None,
-            lighting_condition=lighting_status.value,
-            roi_luma=roi_luma,
-        )
+        if same_person_faces > 1 and self._liveness.guard:
+            # Một người không thể có hai khuôn mặt cùng lúc: có ảnh hoặc màn hình trong khung hình
+            liv_state = self._liveness.block_spoof(employee_id, now)
+        else:
+            liv_state = self._liveness.update(
+                employee_id=employee_id,
+                landmarks=face.detected_face.landmarks,
+                bbox=face.detected_face.bbox,
+                frame_h=frame_h,
+                now=now,
+                real_score=face.real_score,
+                identity_confirmed=selected_face is not None,
+                lighting_condition=lighting_status.value,
+                roi_luma=roi_luma,
+                spoof_reason=getattr(face, "spoof_device_label", None),
+            )
         if liv_state is None:
             snap = LivenessSnapshot(
                 phase=LivenessPhase.INACTIVE,
@@ -598,6 +610,7 @@ class RecognitionWorker:
                 wrong_turn=liv_state.wrong_turn,
                 too_dark=liv_state.too_dark,
                 low_light=liv_state.low_light,
+                too_close=liv_state.too_close,
                 turn_progress=liv_state.turn_progress,
                 completed=tuple(_CHALLENGE_MAP[c] for c in liv_state.completed),
                 step=liv_state.step,
@@ -673,6 +686,7 @@ class RecognitionWorker:
                     captured_at=ts,
                     sequence_number=seq,
                 )
+                packet.frame = frame
                 if packet.error_code != WorkerErrorCode.NONE:
                     self._emit_error(packet.error_code, packet.error_detail, ts)
                 self._emit_packet(packet)

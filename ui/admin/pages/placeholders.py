@@ -5,6 +5,7 @@ from typing import List, Tuple
 from PySide6.QtWidgets import QWidget
 
 from application.controllers.admin_controller import AdminController
+from ui.admin.pages.alerts_page import AlertsPage
 from ui.admin.pages.attendance_page import AttendancePage
 from ui.admin.pages.dashboard_page import DashboardPage
 from ui.admin.pages.employees_page import EmployeesPage
@@ -18,6 +19,7 @@ ADMIN_ROUTES: List[Tuple[str, str]] = [
     ("employees", "Nhân viên"),
     ("recognition", "Nhận diện"),
     ("attendance", "Chấm công"),
+    ("alerts", "Cảnh báo"),
     ("reports", "Báo cáo"),
     ("sync", "Đồng bộ"),
     ("settings", "Cài đặt"),
@@ -31,6 +33,7 @@ def create_admin_pages(controller: AdminController) -> dict[str, QWidget]:
         "employees": EmployeesPage(controller),
         "recognition": RecognitionPage(controller),
         "attendance": AttendancePage(controller),
+        "alerts": AlertsPage(controller),
         "reports": ReportsPage(controller),
         "sync": SyncPage(controller),
         "settings": SettingsPage(controller),

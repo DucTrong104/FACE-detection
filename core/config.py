@@ -217,12 +217,30 @@ class Config:
     # --- Chống giả mạo ---
     # Số lần quay đầu ngẫu nhiên liên tiếp phải làm đúng.
     LIVENESS_STEPS: int     = max(1, int(os.getenv("LIVENESS_STEPS", 2)))
+    # Điểm người thật từ mức này trở lên chỉ cần quay một lần; 0 = luôn quay đủ LIVENESS_STEPS lần
+    LIVENESS_QUICK_SCORE: float = float(os.getenv("LIVENESS_QUICK_SCORE", 0.8))
+    # true: chặn video quay sẵn chặt hơn (phải đứng yên trước khi quay), mỗi lượt chậm thêm khoảng 0,7 giây
+    LIVENESS_GUARD: bool = os.getenv("LIVENESS_GUARD", "false").strip().lower() in ("1", "true", "yes", "on")
     # Thời gian cho mỗi hướng quay; máy chạy CPU yếu cần nhiều hơn
     LIVENESS_TIMEOUT_SEC: float = max(3.0, float(os.getenv("LIVENESS_TIMEOUT_SEC", 12)))
     ANTISPOOF_ENABLED: bool = os.getenv("ANTISPOOF_ENABLED", "true").strip().lower() in (
         "1", "true", "yes", "on"
     )
     ANTISPOOF_THRESHOLD: float = float(os.getenv("ANTISPOOF_THRESHOLD", 0.5))
+    # Phát hiện thiết bị giả mạo (điện thoại/laptop/TV/sách) chồng lấn lên khuôn mặt
+    SPOOF_DEVICE_ENABLED: bool = os.getenv("SPOOF_DEVICE_ENABLED", "true").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
+    SPOOF_DEVICE_MODEL: str = os.getenv("SPOOF_DEVICE_MODEL", "yolov8n.onnx").strip() or "yolov8n.onnx"
+    SPOOF_DEVICE_CONF_THRESHOLD: float = float(os.getenv("SPOOF_DEVICE_CONF_THRESHOLD", 0.20))
+    SPOOF_DEVICE_IOA_THRESHOLD: float = float(os.getenv("SPOOF_DEVICE_IOA_THRESHOLD", 0.30))
+    SPOOF_DEVICE_INTERVAL_SEC: float = max(0.0, float(os.getenv("SPOOF_DEVICE_INTERVAL_SEC", 0.20)))
+
+    # --- Cảnh báo chấm công (gắn cờ và lưu ảnh lượt đáng ngờ) ---
+    ALERTS_ENABLED: bool = os.getenv("ALERTS_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+    # Thất bại QUÁ số lần này thì gắn cờ
+    ALERT_AFTER_FAILURES: int = max(0, int(os.getenv("ALERT_AFTER_FAILURES", 3)))
+    ALERT_KEEP_DAYS: int = max(1, int(os.getenv("ALERT_KEEP_DAYS", 30)))
 
     # --- Tối ưu phòng tối / ánh sáng yếu ---
     LOW_LIGHT_ENHANCE_ENABLED: bool = os.getenv("LOW_LIGHT_ENHANCE_ENABLED", "true").strip().lower() in (

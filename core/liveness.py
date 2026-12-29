@@ -9,6 +9,10 @@ và kích thước bounding box để kiểm tra phản hồi chuyển động �
 
 Để video quay sẵn khó vượt qua:
   - phải nhìn thẳng trước, rồi làm đúng `required_steps` hướng ngẫu nhiên, giữa các bước nhìn thẳng lại
+  - `quick_score`: điểm người thật rất cao và đủ sáng thì chỉ cần 1 hướng; nghi ngờ thì đủ `required_steps`.
+    Không bao giờ bỏ hẳn quay đầu: ảnh in/màn hình đẹp vẫn có thể được MiniFASNet chấm điểm cao
+  - `guard`: xét điểm của CẢ lượt chứ không chỉ vài khung hình cuối (video trên điện thoại thỉnh thoảng nhảy điểm cao),
+    chỉ ra hướng quay sau khi mặt đã đủ tin cậy, và nghi giả mạo thì chặn tạm
   - giữ mặt ở SAI hướng là thất bại; sai nhiều lần thì bị khóa tạm
   - quay nghiêng quá không nhận ra danh tính thì vẫn tính bước, nhưng chỉ đạt khi nhìn thẳng và nhận ra lại
   - kết hợp điểm người thật từ MiniFASNet (core/antispoof.py) khi có model
@@ -21,7 +25,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from enum import Enum
-from typing import Deque, Dict, Optional, Tuple
+from typing import Deque, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -53,8 +57,18 @@ class LivenessState:
     wrong_turn: bool = False
     too_dark: bool = False
     low_light: bool = False
+    too_close: bool = False
     turn_progress: float = 0.0  # 0..1, đã quay được bao nhiêu so với ngưỡng của bước hiện tại
     completed: Tuple[ChallengeType, ...] = ()
+
+
+def _iou(a: np.ndarray, b: np.ndarray) -> float:
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0.0
+    inter = w * h
+    return float(inter / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter))
 
 
 class LivenessChallenge:
@@ -66,7 +80,7 @@ class LivenessChallenge:
     LOW_LIGHT_CENTER_YAW = 0.13
     # Tư thế nghiêng nhẹ tự nhiên (camera đặt lệch) được nhận là 'thẳng' nếu giữ yên đủ lâu.
     NATURAL_YAW = 0.22
-    NATURAL_HOLD_SEC = 2.0
+    NATURAL_HOLD_SEC = 0.8
     STEADY_YAW = 0.05
     # Chỉ tính quay sai khi lệch rõ và giữ đủ lâu, sau thời gian để người dùng đọc hướng dẫn.
     WRONG_YAW = 0.15
@@ -87,6 +101,28 @@ class LivenessChallenge:
     # Giữ thông báo thất bại đủ lâu để người dùng kịp đọc trước khi ra thử thách mới.
     FAILURE_NOTICE_SEC = 1.2
 
+    # Sau một lượt hỏng hoặc bỏ dở, phải làm đủ số bước trong chừng này giây (chặn thử lại để chờ hướng dễ).
+    STRICT_SEC = 30.0
+
+    # --- Chế độ guard ---
+    # Phải nhìn thẳng liên tục một khoảng ngẫu nhiên rồi mới được ra hướng quay: video đang lắc đầu không làm được
+    OBSERVE_SEC = (0.5, 0.9)
+    BETWEEN_STEPS_SEC = (0.25, 0.6)
+    # Tỉ lệ khung hình trong cả lượt (tối đa SCORE_HISTORY_SEC gần nhất) phải đạt ngưỡng người thật
+    MIN_REAL_SHARE = 0.7
+    # Tỉ lệ đạt thấp hơn mức này sau SPOOF_DECIDE_SEC thì kết luận nghi giả mạo
+    SPOOF_SHARE = 0.4
+    SPOOF_DECIDE_SEC = 1.0
+    SPOOF_MIN_SCORES = 5
+    SPOOF_LOCK_SEC = 10.0
+    SCORE_HISTORY_SEC = 5.0
+    # Quay xong sớm hơn chừng này sau khi ra hướng: người thật chưa kịp phản ứng, là video đang chạy sẵn
+    MIN_REACTION_SEC = 0.25
+    # Mặt cao hơn tỉ lệ này của khung hình thì không còn thấy viền điện thoại xung quanh
+    MAX_FACE_RATIO = 0.6
+    # Khung mặt nhảy sang chỗ khác là một khuôn mặt khác, dù cùng nhân viên
+    MIN_FACE_IOU = 0.2
+
     ACTIVE_CHALLENGES = (ChallengeType.TURN_LEFT, ChallengeType.TURN_RIGHT)
 
     def __init__(
@@ -98,6 +134,8 @@ class LivenessChallenge:
         real_score_threshold: float = 0.5,
         max_wrong_turns: int = 3,
         lock_seconds: float = 15.0,
+        quick_score: Optional[float] = None,
+        guard: bool = False,
     ):
         self.timeout_sec = timeout_sec
         self.mirrored_input = mirrored_input
@@ -106,14 +144,25 @@ class LivenessChallenge:
         self.real_score_threshold = float(real_score_threshold)
         self.max_wrong_turns = max(1, int(max_wrong_turns))
         self.lock_seconds = float(lock_seconds)
+        # Điểm người thật trung bình đủ để chỉ cần quay một lần; None = luôn làm đủ required_steps
+        self.quick_score = None if quick_score is None else float(quick_score)
         # Bộ đếm sai hướng sống qua reset(), để bước ra bước vào khung hình không xóa được.
         self._wrong_turns: Dict[str, int] = {}
         self._locked_until: Dict[str, float] = {}
         self._failure_notice: Optional[Tuple[str, float, LivenessState]] = None
+        self.guard = bool(guard)
+        self._spoof_until: Dict[str, float] = {}
+        self._strict_until: Dict[str, float] = {}
+        self._last_now: float = 0.0
+        self.employee_id: Optional[str] = None
         self.reset()
 
     def reset(self) -> None:
         """Reset toàn bộ trạng thái thử thách (trừ bộ đếm sai hướng/khóa tạm)."""
+        if self.employee_id is not None and not self.passed and self.initial_yaw is not None:
+            # Đã thấy hướng phải quay mà không làm xong
+            self._strict_until[self.employee_id] = self._last_now + self.STRICT_SEC
+        self._needed_steps: int = self.required_steps
         self.employee_id: Optional[str] = None
         self.challenge: Optional[ChallengeType] = None
         self.start_time: Optional[float] = None
@@ -132,6 +181,10 @@ class LivenessChallenge:
         self._smoothed_yaw: Optional[float] = None
         self._real_scores: Deque[float] = deque(maxlen=self.SCORE_WINDOW)
         self._has_passive_scores: bool = False
+        self._attempt_scores: List[Tuple[float, bool]] = []
+        self._last_bbox: Optional[np.ndarray] = None
+        self._still_since: Optional[float] = None
+        self._still_needed: float = random.uniform(*self.OBSERVE_SEC)
 
     def start(self, employee_id: str, face_h: float, now: Optional[float] = None) -> ChallengeType:
         """Bắt đầu một thử thách ngẫu nhiên mới (chỉ quay trái/phải, bỏ tiến sát)."""
@@ -142,6 +195,8 @@ class LivenessChallenge:
         self.initial_yaw = None
         self.passed = False
         self._steps_done = 0
+        strict = self.start_time < self._strict_until.get(employee_id, 0.0)
+        self._needed_steps = self.required_steps if self.quick_score is None or strict else 1
         self._completed = ()
         self._turn_progress = 0.0
         self._await_center = True
@@ -152,6 +207,7 @@ class LivenessChallenge:
         self._smoothed_yaw = None
         self._real_scores.clear()
         self._has_passive_scores = False
+        self._attempt_scores = []
         return self.challenge
 
     @staticmethod
@@ -173,8 +229,8 @@ class LivenessChallenge:
         return LivenessState(
             challenge=self.challenge,
             prompt=prompt,
-            step=min(self._steps_done + 1, self.required_steps),
-            total_steps=self.required_steps,
+            step=min(self._steps_done + 1, self._needed_steps),
+            total_steps=self._needed_steps,
             turn_progress=self._turn_progress,
             completed=self._completed,
             **kwargs,
@@ -183,7 +239,7 @@ class LivenessChallenge:
     @property
     def waiting_for_center(self) -> bool:
         """Đang chờ người dùng nhìn thẳng (giữa hai bước, hoặc để đo đủ điểm người thật)."""
-        return self._await_center or (self._steps_done >= self.required_steps and not self.passed)
+        return self._await_center or (self._steps_done >= self._needed_steps and not self.passed)
 
     @property
     def in_progress(self) -> bool:
@@ -194,6 +250,49 @@ class LivenessChallenge:
         if len(self._real_scores) < self.MIN_REAL_SCORES:
             return None
         return float(np.mean(self._real_scores))
+
+    def _held_still(self, now: float) -> bool:
+        return self._still_since is not None and now - self._still_since >= self._still_needed
+
+    def _real_share(self) -> float:
+        return float(np.mean([ok for _t, ok in self._attempt_scores])) if self._attempt_scores else 0.0
+
+    def _attempt_is_real(self) -> bool:
+        if not self.guard or not self._has_passive_scores:
+            return True
+        return self._real_share() >= self.MIN_REAL_SHARE
+
+    def _observed_sec(self, now: float) -> float:
+        return now - self._attempt_scores[0][0] if self._attempt_scores else 0.0
+
+    def _is_clear_spoof(self, now: float) -> bool:
+        return (
+            len(self._attempt_scores) >= self.SPOOF_MIN_SCORES
+            and self._observed_sec(now) >= self.SPOOF_DECIDE_SEC
+            and self._real_share() < self.SPOOF_SHARE
+        )
+
+    def block_spoof(self, employee_id: str, now: float) -> LivenessState:
+        """Nghi giả mạo: chặn tạm nhân viên này, lượt sau phải quay đủ số bước."""
+        self._last_now = now
+        self._spoof_until[employee_id] = now + self.SPOOF_LOCK_SEC
+        return self._spoof_state(employee_id, now)
+
+    def _spoof_state(self, employee_id: str, now: float) -> LivenessState:
+        left = self._spoof_until[employee_id] - now
+        state = self._state(
+            "Nghi ngờ ảnh hoặc màn hình. Hãy nhìn thẳng, nơi đủ sáng.", spoof_suspected=True, remaining_sec=left,
+        )
+        self.reset()
+        self._strict_until[employee_id] = now + left + self.STRICT_SEC
+        return state
+
+    def _looks_real(self, low_light: bool) -> bool:
+        """Điểm người thật đủ cao để không cần quay thêm lần nữa."""
+        if not self._attempt_is_real():
+            return False
+        mean = self._real_score_mean()
+        return self.quick_score is not None and not low_light and mean is not None and mean >= self.quick_score
 
     @staticmethod
     def _normalize_lighting(lighting_condition: Optional[object]) -> str:
@@ -239,6 +338,7 @@ class LivenessChallenge:
         identity_confirmed: bool = True,
         lighting_condition: Optional[object] = None,
         roi_luma: Optional[float] = None,
+        spoof_reason: Optional[str] = None,
     ) -> Optional[LivenessState]:
         """
         Cập nhật trạng thái thử thách dựa trên landmarks (5x2) và bbox [x1,y1,x2,y2].
@@ -252,10 +352,18 @@ class LivenessChallenge:
             return None
 
         cur_time = now if now is not None else time.time()
+        self._last_now = cur_time
         face_h = float(bbox[3] - bbox[1])
         light_str = self._normalize_lighting(lighting_condition)
         is_too_dark = light_str == "too_dark"
         is_low_light = light_str in ("low_light", "blurry")
+
+        if self.guard:
+            if cur_time < self._spoof_until.get(employee_id, 0.0):
+                return self._spoof_state(employee_id, cur_time)
+            if self._last_bbox is not None and _iou(self._last_bbox, bbox) < self.MIN_FACE_IOU:
+                self.reset()
+            self._last_bbox = np.asarray(bbox, dtype=float)
 
         if self.employee_id != employee_id or self.challenge is None or self.start_time is None:
             self.start(employee_id, face_h, now=cur_time)
@@ -277,6 +385,16 @@ class LivenessChallenge:
             self.reset()
             return state
 
+        if spoof_reason:
+            self.passed = False
+            self._real_scores.append(0.0)
+            self._has_passive_scores = True
+            return self._state(
+                f"Phát hiện thiết bị ({spoof_reason}). Vui lòng bỏ ra khỏi camera.",
+                spoof_suspected=True,
+                remaining_sec=self.timeout_sec,
+            )
+
         # Bóng tối hoàn toàn: KHÔNG cho vượt qua liveness và không phạt quay sai hướng
         if is_too_dark:
             self.passed = False
@@ -292,16 +410,30 @@ class LivenessChallenge:
                 remaining_sec=rem_dark,
             )
 
+        if self.guard and not self.passed and face_h > self.MAX_FACE_RATIO * frame_h:
+            return self._state("Hãy lùi ra xa một chút", too_close=True, remaining_sec=self.timeout_sec)
+
         raw_yaw = self._compute_yaw_ratio(landmarks)
         yaw = self._smooth_yaw(raw_yaw, is_low_light)
         centered = self._is_centered(yaw, cur_time, low_light=is_low_light)
+        if not centered:
+            self._still_since = None
+        elif self._still_since is None:
+            self._still_since = cur_time
         # MiniFASNet chỉ đáng tin khi mặt nhìn gần thẳng nên bỏ qua điểm lúc đang quay đầu
         if real_score is not None:
             self._has_passive_scores = True
             if centered:
                 self._real_scores.append(float(real_score))
+                if self.guard and not self.passed:
+                    needed = self._effective_real_threshold(is_low_light, roi_luma)
+                    self._attempt_scores.append((cur_time, float(real_score) >= needed))
+                    while cur_time - self._attempt_scores[0][0] > self.SCORE_HISTORY_SEC:
+                        self._attempt_scores.pop(0)
+                    if not is_low_light and self._is_clear_spoof(cur_time):
+                        return self.block_spoof(employee_id, cur_time)
 
-        if self._steps_done >= self.required_steps:
+        if self._steps_done >= self._needed_steps:
             return self._finish(
                 identity_confirmed=identity_confirmed,
                 low_light=is_low_light,
@@ -315,6 +447,10 @@ class LivenessChallenge:
                     remaining_sec=self.timeout_sec,
                     low_light=is_low_light,
                 )
+            if self.guard and not (self._held_still(cur_time) and self._attempt_is_real()):
+                return self._state(
+                    "Hãy nhìn thẳng vào camera", remaining_sec=self.timeout_sec, low_light=is_low_light,
+                )
             self._await_center = False
             self.start_time = cur_time
             self.initial_yaw = yaw
@@ -326,7 +462,7 @@ class LivenessChallenge:
             return self._fail("Hết thời gian xác thực! Vui lòng thử lại.", cur_time)
 
         if self._await_center:
-            if not centered:
+            if not centered or (self.guard and not self._held_still(cur_time)):
                 return self._state(
                     "Tốt! Hãy nhìn thẳng lại",
                     remaining_sec=remaining,
@@ -352,10 +488,16 @@ class LivenessChallenge:
             return self._fail("Quay ngược hướng! Vui lòng thử lại.", cur_time, wrong_turn=True)
 
         if self._check_completion(self.challenge, landmarks, face_h, frame_h, yaw_ratio=yaw):
+            if self.guard and cur_time - self.start_time < self.MIN_REACTION_SEC:
+                return self._fail("Quay quá sớm! Hãy chờ hướng dẫn rồi quay.", cur_time)
             self._steps_done += 1
             self._completed += (self.challenge,)
             self._turn_progress = 0.0
-            if self._steps_done >= self.required_steps:
+            self._still_since = None
+            self._still_needed = random.uniform(*self.BETWEEN_STEPS_SEC)
+            if self._steps_done >= self._needed_steps and not self._looks_real(is_low_light):
+                self._needed_steps = self.required_steps
+            if self._steps_done >= self._needed_steps:
                 return self._finish(
                     remaining,
                     identity_confirmed,
@@ -408,7 +550,7 @@ class LivenessChallenge:
                 check_thresh = max(hyst_floor, thresh - self.PASS_HYSTERESIS)
             else:
                 check_thresh = thresh
-            if mean < check_thresh:
+            if mean < check_thresh or (not was_passed and not self._attempt_is_real()):
                 return self._state(
                     "Nghi ngờ ảnh hoặc màn hình. Hãy nhìn thẳng, nơi đủ sáng.",
                     spoof_suspected=True,
@@ -417,6 +559,7 @@ class LivenessChallenge:
         self.passed = True
         if self.employee_id is not None:
             self._wrong_turns.pop(self.employee_id, None)
+            self._strict_until.pop(self.employee_id, None)
         return self._state(
             "Xác thực người thật thành công!",
             passed=True,

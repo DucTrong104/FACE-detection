@@ -57,6 +57,10 @@ class Sidebar(QFrame):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
+    def set_label(self, route_key: str, label: str) -> None:
+        if route_key in self._buttons:
+            self._buttons[route_key].setText(label)
+
     @property
     def active_route(self) -> str:
         return self._active_route

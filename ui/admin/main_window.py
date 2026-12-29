@@ -30,6 +30,7 @@ class AdminWindow(QWidget):
         for key, _label in ADMIN_ROUTES:
             self.stack.addWidget(self.pages[key])
         self.pages["employees"].open_kiosk.connect(self.switch_to_kiosk.emit)
+        self.pages["alerts"].alerts_changed.connect(self._update_alert_count)
         root.addWidget(self.stack, 1)
 
         self.sidebar.route_selected.connect(self.navigate_to)
@@ -43,12 +44,18 @@ class AdminWindow(QWidget):
         self.sidebar.set_active_route(route_key)
         if self.controller.is_initialized and hasattr(page, "refresh_data"):
             page.refresh_data()
+            self._update_alert_count()
         return True
+
+    def _update_alert_count(self) -> None:
+        count = self.controller.count_unseen_alerts()
+        self.sidebar.set_label("alerts", f"Cảnh báo ({count})" if count else "Cảnh báo")
 
     def refresh_current_page(self) -> None:
         page = self.stack.currentWidget()
         if page is not None and self.controller.is_initialized and hasattr(page, "refresh_data"):
             page.refresh_data()
+            self._update_alert_count()
 
     @property
     def current_route(self) -> str:

@@ -868,9 +868,11 @@ See the detailed documentation at [evaluation/README.md](evaluation/README.md).
 
 The system includes an experimental **Challenge-Response** mechanism in `core/liveness.py` before allowing attendance intent:
 
-- Two random steps (`LIVENESS_STEPS`), each LEFT or RIGHT, returning to center in between.
+- Up to two random steps (`LIVENESS_STEPS`), each LEFT or RIGHT, returning to center in between.
+- One step is enough when the MiniFASNet score is at least `LIVENESS_QUICK_SCORE` (0.8) in good light. A failed or abandoned attempt requires all steps for the next 30 seconds. Set it to 0 to always require all steps.
 - A wrong turn fails the attempt; repeated mistakes lock the employee for a short time.
 - Step timeout: 8 seconds.
+- Suspicious attempts are flagged with a photo on the admin "Cảnh báo" page: a likely photo/screen at once, or more than `ALERT_AFTER_FAILURES` (3) failures. Photos stay on this machine in `data/alerts` and are deleted after `ALERT_KEEP_DAYS` (30).
 - Passive score from MiniFASNet (`ANTISPOOF_ENABLED`, `ANTISPOOF_THRESHOLD`).
 - Validation based on SCRFD five-point facial landmarks and bounding-box size.
 - Liveness state is associated with the selected employee and face continuity.
