@@ -26,6 +26,7 @@ from loguru import logger
 
 from core.config import config
 from core.antispoof import AntiSpoofDetector
+from core.device_spoof_detector import DeviceSpoofDetector
 from core.face_detector import FaceDetector, DetectedFace, FaceDetectionError, pick_main_face
 from core.face_quality import count_identity_groups, face_sharpness, lighting_issue
 from core.face_recognizer import FaceRecognizer, FaceEmbedding
@@ -150,6 +151,7 @@ class RecognitionResult:
     lighting_condition: LightingCondition = field(default=LightingCondition.NORMAL)
     roi_luma: Optional[float] = field(default=None)
     blur_score: Optional[float] = field(default=None)
+    spoof_device_label: Optional[str] = field(default=None)   # nhãn thiết bị giả mạo nếu chồng lấn mặt
 
     # --- Shortcut properties ---
 
@@ -254,10 +256,11 @@ class FaceRecognitionPipeline:
     MIN_FACE_SIZE  = 60       # pixel, bỏ qua khuôn mặt quá nhỏ
 
     def __init__(self):
-        self.detector   = FaceDetector()
-        self.recognizer = FaceRecognizer()
-        self.store      = VectorStore()
-        self.antispoof  = AntiSpoofDetector()
+        self.detector     = FaceDetector()
+        self.recognizer   = FaceRecognizer()
+        self.store        = VectorStore()
+        self.antispoof    = AntiSpoofDetector()
+        self.device_spoof = DeviceSpoofDetector()
         self._initialized = False
         self._last_light_log_state: Optional[LightingCondition] = None
         self._last_light_log_ts: float = 0.0
@@ -276,6 +279,7 @@ class FaceRecognitionPipeline:
         self.detector.initialize()
         self.recognizer.initialize()
         self.antispoof.initialize()
+        self.device_spoof.initialize()
         self.store.initialize()
 
         elapsed = (time.time() - t0) * 1000
@@ -393,6 +397,27 @@ class FaceRecognitionPipeline:
                 enhanced_luma=enhanced_luma,
             )
         self._log_lighting_transition(primary_metrics)
+
+        # Bước 5 (chạy tối đa 1 lần/frame khi có người được nhận diện): phát hiện điện thoại/TV/laptop/sách chồng lấn mặt
+        device_spoof = getattr(self, "device_spoof", None)
+        recognized_results = [r for r in results if r.status == RecognitionStatus.RECOGNIZED]
+        if recognized_results and device_spoof is not None and device_spoof.available:
+            devices = device_spoof.detect_devices(frame)
+            if devices:
+                logger.debug(
+                    "Thiết bị phát hiện: "
+                    + ", ".join(f"{d.label}({d.confidence:.2f})" for d in devices)
+                )
+                for r in recognized_results:
+                    hit = device_spoof.check_face_overlap(r.detected_face.bbox, devices)
+                    if hit is not None:
+                        dev, ioa = hit
+                        r.real_score = 0.0
+                        r.spoof_device_label = dev.label
+                        logger.warning(
+                            f"Phát hiện thiết bị giả mạo '{dev.label}' (conf={dev.confidence:.2f}, "
+                            f"IoA={ioa:.2f}) chồng lấn khuôn mặt {r.employee_id} → chặn ngay."
+                        )
 
         frame_time = (time.time() - t_frame_start) * 1000
 

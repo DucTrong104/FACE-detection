@@ -191,7 +191,7 @@ def _describe_liveness(state: KioskUIState, who: str) -> KioskScene:
         seconds = max(1, int(round(live.remaining_sec)))
         return KioskScene(f"Thử lại sau {seconds} giây", "Đã quay ngược hướng nhiều lần.", [FULL_RING], "bad")
     if live.phase == LivenessPhase.SPOOF_SUSPECTED:
-        return KioskScene("Chưa xác thực được", "Hãy nhìn thẳng và đứng nơi đủ sáng.", [FULL_RING], "bad")
+        return KioskScene("Phát hiện màn hình / giả mạo", "Vui lòng bỏ điện thoại ra và nhìn thẳng.", [FULL_RING], "bad")
     return KioskScene("Nhìn thẳng vào camera", who, done)
 
 

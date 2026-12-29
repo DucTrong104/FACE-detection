@@ -561,6 +561,7 @@ class RecognitionWorker:
             identity_confirmed=selected_face is not None,
             lighting_condition=lighting_status.value,
             roi_luma=roi_luma,
+            spoof_reason=getattr(face, "spoof_device_label", None),
         )
         if liv_state is None:
             snap = LivenessSnapshot(

@@ -223,6 +223,14 @@ class Config:
         "1", "true", "yes", "on"
     )
     ANTISPOOF_THRESHOLD: float = float(os.getenv("ANTISPOOF_THRESHOLD", 0.5))
+    # Phát hiện thiết bị giả mạo (điện thoại/laptop/TV/sách) chồng lấn lên khuôn mặt
+    SPOOF_DEVICE_ENABLED: bool = os.getenv("SPOOF_DEVICE_ENABLED", "true").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
+    SPOOF_DEVICE_MODEL: str = os.getenv("SPOOF_DEVICE_MODEL", "yolov8n.onnx").strip() or "yolov8n.onnx"
+    SPOOF_DEVICE_CONF_THRESHOLD: float = float(os.getenv("SPOOF_DEVICE_CONF_THRESHOLD", 0.20))
+    SPOOF_DEVICE_IOA_THRESHOLD: float = float(os.getenv("SPOOF_DEVICE_IOA_THRESHOLD", 0.30))
+    SPOOF_DEVICE_INTERVAL_SEC: float = max(0.0, float(os.getenv("SPOOF_DEVICE_INTERVAL_SEC", 0.20)))
 
     # --- Tối ưu phòng tối / ánh sáng yếu ---
     LOW_LIGHT_ENHANCE_ENABLED: bool = os.getenv("LOW_LIGHT_ENHANCE_ENABLED", "true").strip().lower() in (
