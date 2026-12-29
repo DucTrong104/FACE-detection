@@ -175,6 +175,8 @@ def _describe_liveness(state: KioskUIState, who: str) -> KioskScene:
             [FULL_RING],
             "bad",
         )
+    if live.too_close:
+        return KioskScene("Lùi ra xa một chút", who, tone="warn")
     if live.phase == LivenessPhase.PASSED:
         return KioskScene("Đã xác thực", who, [FULL_RING])
     if live.phase == LivenessPhase.CHALLENGE_ACTIVE and live.challenge in _SIDE_ANGLE:
@@ -191,7 +193,7 @@ def _describe_liveness(state: KioskUIState, who: str) -> KioskScene:
         seconds = max(1, int(round(live.remaining_sec)))
         return KioskScene(f"Thử lại sau {seconds} giây", "Đã quay ngược hướng nhiều lần.", [FULL_RING], "bad")
     if live.phase == LivenessPhase.SPOOF_SUSPECTED:
-        return KioskScene("Phát hiện màn hình / giả mạo", "Vui lòng bỏ điện thoại ra và nhìn thẳng.", [FULL_RING], "bad")
+        return KioskScene("Phát hiện màn hình / giả mạo", "Hãy bỏ điện thoại hoặc ảnh ra, nhìn thẳng, nơi đủ sáng.", [FULL_RING], "bad")
     return KioskScene("Nhìn thẳng vào camera", who, done)
 
 

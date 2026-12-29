@@ -279,6 +279,7 @@ class LivenessSnapshot:
     wrong_turn: bool = False
     too_dark: bool = False
     low_light: bool = False
+    too_close: bool = False
     step: int = 1
     total_steps: int = 1
     turn_progress: float = 0.0
@@ -327,6 +328,7 @@ class RecognitionPacket:
     error_detail: str = ""
     raw_selected_face: Any = field(default=None, repr=False)
     lighting: str = ""
+    frame: Any = field(default=None, repr=False)  # khung hình gốc, để lưu ảnh khi bị gắn cờ
 
 
 @dataclass(frozen=True)

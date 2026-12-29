@@ -363,6 +363,7 @@ class TestLowFpsResilienceAndKioskUX(unittest.TestCase):
         accepted = ctrl.handle_recognition_packet(pkt, now=now if now is not None else ts)
         return pkt, accepted
 
+    @patch.multiple("core.liveness.LivenessChallenge", OBSERVE_SEC=(0.0, 0.0), MIN_REACTION_SEC=0.0)
     def test_low_fps_and_mild_bbox_jitter_complete_pending_confirm_while_real_loss_cancels(self):
         ctrl = KioskController(
             self.resources,

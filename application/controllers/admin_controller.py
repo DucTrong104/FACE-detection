@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from application.resources.resource_container import ResourceContainer
+from application.services.alert_service import AlertService
 from application.services.employee_service import EmployeeService
 from application.services.models import EmployeeSummary, ServiceResult, SystemHealth
 from application.services.report_service import ReportService
@@ -28,6 +29,7 @@ class AdminController:
         self.system = SystemService(resources)
         self.employees = EmployeeService(resources)
         self.reports = ReportService(resources)
+        self.alerts = AlertService(resources)
         self.report_worker = ReportWorker(self.reports)
         self._bg_threads: List[threading.Thread] = []
         self._thread_lock = threading.Lock()
@@ -177,6 +179,24 @@ class AdminController:
             end_date=end_date,
             search=search,
         )
+
+    # ------------------------------------------------------------------
+    # Cảnh báo chấm công
+    # ------------------------------------------------------------------
+
+    alert_keep_days = config.ALERT_KEEP_DAYS
+
+    def list_alerts(self, only_unseen: bool = False) -> ServiceResult[List[Dict[str, Any]]]:
+        return self.alerts.list(only_unseen=only_unseen)
+
+    def count_unseen_alerts(self) -> int:
+        return self.alerts.count_unseen() if self.is_initialized else 0
+
+    def mark_alert_seen(self, alert_id: int) -> ServiceResult[None]:
+        return self.alerts.mark_seen(alert_id)
+
+    def delete_alert(self, alert_id: int) -> ServiceResult[None]:
+        return self.alerts.delete(alert_id)
 
     # ------------------------------------------------------------------
     # Employee CRUD

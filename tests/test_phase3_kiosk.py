@@ -167,6 +167,7 @@ class TestPhase3KioskControllerAndUI(unittest.TestCase):
         accepted = self.controller.handle_recognition_packet(pkt, now=now if now is not None else ts)
         return pkt, accepted
 
+    @patch.multiple("core.liveness.LivenessChallenge", OBSERVE_SEC=(0.0, 0.0), MIN_REACTION_SEC=0.0)
     def test_e2e_happy_path_multiface_priority_liveness_checkin_checkout(self):
         t_in = datetime(2026, 12, 20, 8, 30, 0, tzinfo=TZ_VN)
         t_out = t_in + timedelta(hours=8)
@@ -339,6 +340,7 @@ class TestPhase3KioskControllerAndUI(unittest.TestCase):
         self.assertTrue(win.warning_banner.isHidden())
         self.assertTrue(win.check_in_btn.isEnabled())
 
+    @patch.multiple("core.liveness.LivenessChallenge", OBSERVE_SEC=(0.0, 0.0), MIN_REACTION_SEC=0.0)
     def test_kiosk_ui_smoke_offscreen_rendering_confirmation_and_close_teardown(self):
         ctrl = KioskController(self.resources, require_liveness=True, liveness_steps=1)
         win = KioskWindow(ctrl, auto_start_on_show=False)

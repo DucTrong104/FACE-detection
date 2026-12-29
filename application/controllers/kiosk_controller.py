@@ -8,6 +8,7 @@ import numpy as np
 from loguru import logger
 
 from application.resources.resource_container import ResourceContainer
+from application.services.alert_service import AlertService
 from application.services.attendance_service import AttendanceService
 from application.services.models import ServiceResult
 from application.services.recognition_service import RecognitionService
@@ -36,6 +37,7 @@ from application.workers.kiosk_models import (
 )
 from application.workers.kiosk_signals import KioskSignals
 from application.workers.recognition_worker import KioskPriorityZoneSelector, RecognitionWorker
+from core.attendance_alerts import SuspicionMonitor
 from core.attendance_session import IntentAttendanceSession, SessionState
 from core.config import config
 from core.liveness import LivenessChallenge
@@ -103,6 +105,7 @@ class KioskController:
         self.system = SystemService(resources)
         self.recognition = RecognitionService(resources)
         self.attendance = AttendanceService(resources)
+        self.alerts = AlertService(resources)
 
         self._require_liveness = bool(require_liveness)
         self._auto_attendance = bool(auto_attendance)
@@ -128,6 +131,8 @@ class KioskController:
             mirrored_input=False,
             required_steps=config.LIVENESS_STEPS if liveness_steps is None else liveness_steps,
             real_score_threshold=config.ANTISPOOF_THRESHOLD,
+            quick_score=config.LIVENESS_QUICK_SCORE or None,
+            guard=config.LIVENESS_GUARD,
         )
 
         self.recognition_worker = RecognitionWorker(
@@ -153,6 +158,7 @@ class KioskController:
         )
 
         self._lock = threading.RLock()
+        self._suspicion = SuspicionMonitor(config.ALERT_AFTER_FAILURES, config.ANTISPOOF_THRESHOLD)
         self._camera_state: CameraState = CameraState.STOPPED
         self._latest_faces: List[KioskFaceItem] = []
         self._latest_priority_zone: Optional[PriorityZoneState] = None
@@ -503,6 +509,7 @@ class KioskController:
         cancelled_reason: Optional[CancelReason] = None
         feedback_to_emit: Optional[AttendanceFeedback] = None
         auto_employee: Optional[str] = None
+        suspicion = None
 
         with self._lock:
             # 1. Reject out-of-order / duplicate sequence numbers
@@ -647,6 +654,7 @@ class KioskController:
                             feedback_to_emit = self._feedback
                             self._recorded_id = None
 
+                    suspicion = self._check_suspicion_locked(packet)
                     if self._auto_attendance:
                         auto_employee = self._step_auto_locked(selected_face, grace_holding, packet.timestamp)
                     ui_state = self._build_ui_state_locked()
@@ -656,7 +664,38 @@ class KioskController:
         self._emit_state(ui_state)
         if auto_employee is not None:
             self._auto_record(auto_employee, cur_time)
+        if suspicion is not None:
+            saved = self.alerts.record(suspicion, packet.frame)
+            logger.warning(f"Gắn cờ chấm công: {suspicion} | {'đã lưu' if saved.ok else saved.message}")
         return not stale_rejected
+
+    def _check_suspicion_locked(self, packet: RecognitionPacket):
+        """Lượt này có đáng ngờ không (giả mạo, hoặc thất bại quá nhiều lần)."""
+        if not config.ALERTS_ENABLED:
+            return None
+        live = packet.liveness
+        face = packet.raw_selected_face
+        employee_id = live.employee_id or (face.employee_id if face is not None else None)
+        if employee_id is not None and employee_id == self._recorded_id:
+            return None  # vừa chấm công xong, còn đứng lại trước camera
+        score = None
+        if face is not None and self._require_liveness and packet.lighting_status == KioskLightingStatus.NORMAL:
+            yaw = LivenessChallenge._compute_yaw_ratio(face.detected_face.landmarks)
+            if yaw is not None and abs(yaw) < LivenessChallenge.CENTER_YAW:
+                score = face.real_score
+        return self._suspicion.observe(
+            now=packet.timestamp,
+            employee_id=employee_id,
+            full_name=face.full_name if face is not None else self._name_of_locked(employee_id),
+            failed=live.phase == LivenessPhase.TIMED_OUT,
+            spoof=live.phase == LivenessPhase.SPOOF_SUSPECTED,
+            real_score=score,
+            unknown=any(f.is_in_priority_zone and f.status == KioskFaceStatus.UNKNOWN for f in packet.faces),
+        )
+
+    def _name_of_locked(self, employee_id: Optional[str]) -> Optional[str]:
+        face = self.session.selected_face
+        return face.full_name if face is not None and face.employee_id == employee_id else None
 
     def _step_auto_locked(self, face: Any, grace_holding: bool, ts: float) -> Optional[str]:
         """Trả về mã nhân viên cần tự chấm công ngay, hoặc None. Mỗi lượt đứng trước camera chỉ ghi một lần."""
@@ -924,6 +963,7 @@ class KioskController:
             self._is_submitting = False
             data = res.data if isinstance(res.data, dict) else {}
             if res.ok:
+                self._suspicion.clear(emp_id)
                 time_val = (
                     data.get("check_in_vn")
                     if action_enum == AttendanceAction.CHECK_IN
@@ -1036,6 +1076,7 @@ class KioskController:
     def reset_session(self) -> None:
         with self._lock:
             self.recognition_worker.reset_tracking()
+            self._suspicion.reset()
             self.session.set_liveness_passed(None)
             self.session.cancel()
             self.session.selected_face = None
